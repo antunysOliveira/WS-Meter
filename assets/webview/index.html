@@ -35,6 +35,7 @@
     <nav class="tab-nav" role="tablist">
         <button class="tab-btn active" data-tab="luta" role="tab" aria-selected="true">Dano</button>
         <button class="tab-btn" data-tab="nearby" role="tab" aria-selected="false">Na área <span id="nearby-count" class="tab-count"></span></button>
+        <button class="tab-btn" data-tab="chat" role="tab" aria-selected="false">Chat</button>
     </nav>
 
     <!-- Capture history modal (Task 4) -->
@@ -137,6 +138,54 @@
                 <tbody id="nearby-body"></tbody>
             </table>
         </main>
+    </section>
+
+    <!-- ============ TAB: CHAT ============ -->
+    <section id="tab-chat" class="tab-panel" role="tabpanel">
+        <div class="chat-controls">
+            <div class="ch-filter-group">
+                <span class="ch-filter-label">Ocultar:</span>
+                <button class="ch-vis-btn" data-ch-name="guild">guild</button>
+                <button class="ch-vis-btn" data-ch-name="mercado">mercado</button>
+                <button class="ch-vis-btn" data-ch-name="world">world</button>
+                <button class="ch-vis-btn" data-ch-name="pm">pm</button>
+                <button class="ch-vis-btn" data-ch-name="group">group</button>
+                <button class="ch-vis-all-btn" title="Mostrar todos os canais">Mostrar todos</button>
+                <button id="btn-clear-chat" class="ch-clear-btn" title="Limpar mensagens do chat">Limpar chat</button>
+            </div>
+            <span id="chat-provider-status" class="chat-provider-status"></span>
+        </div>
+        <div id="chat-list" class="chat-list" aria-live="polite"></div>
+        <button id="btn-scroll-down" class="btn-scroll-down hidden" aria-label="Rolar para novas mensagens">&#x2193; novas mensagens</button>
+
+        <!-- Reply compose area -->
+        <div class="chat-reply-area" id="chat-reply-area">
+            <!-- 1. PT input -->
+            <textarea id="reply-pt" class="reply-textarea" rows="1"
+                placeholder="Escreva em português... (Enter = traduzir, Ctrl+Enter = enviar ao jogo)"></textarea>
+
+            <!-- 2. Language selector -->
+            <div class="reply-lang-row">
+                <span class="reply-lang-label">Traduzir para:</span>
+                <button class="reply-lang-btn" data-lang="en">Inglês</button>
+                <button class="reply-lang-btn" data-lang="ru">Russo</button>
+                <button class="reply-lang-btn" data-lang="zh-CN">Mandarim</button>
+                <button class="reply-lang-btn" data-lang="pt-PT">Português PT</button>
+            </div>
+
+            <!-- 3. Translated text (editable) -->
+            <textarea id="reply-translated" class="reply-textarea reply-translated" rows="1"
+                placeholder="Tradução aparecerá aqui..."></textarea>
+
+            <!-- 4. Back-translation preview -->
+            <div id="reply-backtranslate" class="reply-backtranslate"></div>
+
+            <!-- 5. Actions row -->
+            <div class="reply-actions">
+                <button id="btn-type-game" class="btn-type-game" title="Colocar no jogo (Ctrl+Enter)">&#9000; Colocar no jogo</button>
+                <span id="reply-char-count" class="reply-char-count"></span>
+            </div>
+        </div>
     </section>
 
     <footer class="status-bar">

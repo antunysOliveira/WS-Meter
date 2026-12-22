@@ -15,6 +15,7 @@ if not exist "%CSC%" (
     /reference:"%~dp0libs\Microsoft.Web.WebView2.WinForms.dll" ^
     /reference:"%~dp0libs\System.Data.SQLite.dll" ^
     /reference:System.Data.dll ^
+    /reference:System.Web.Extensions.dll ^
     "%~dp0src\WebViewHost.cs" ^
     "%~dp0src\Capture.cs" ^
     "%~dp0src\Reassembly.cs" ^
@@ -62,6 +63,8 @@ if not exist "%CSC%" (
     "%~dp0src\FindClassNearName.cs" ^
     "%~dp0src\ProtocolCensus.cs" ^
     "%~dp0src\CommunitySync.cs" ^
+    "%~dp0src\ChatDecoder.cs" ^
+    "%~dp0src\TranslationService.cs" ^
     "%~dp0src\WS-engine.cs"
 if errorlevel 1 (
     echo Build failed.

@@ -20,6 +20,7 @@ namespace WSEngine
     class WebViewHost
     {
         readonly WebView2 _webView;
+        readonly Control _parent;
         readonly string _htmlPath;
 
         public event Action<string, string> OnCommand;
@@ -27,6 +28,7 @@ namespace WSEngine
 
         public WebViewHost(Control parent, string htmlDir)
         {
+            _parent = parent;
             _htmlPath = Path.Combine(htmlDir, "index.html");
             if (!File.Exists(_htmlPath))
                 throw new FileNotFoundException("index.html not found in " + htmlDir);
@@ -171,9 +173,56 @@ namespace WSEngine
             Post("{\"type\":\"toast\",\"level\":\"" + JsonEscape(level) + "\",\"text\":\"" + JsonEscape(text) + "\"}");
         }
 
+        public void PushChatMsgs(string msgsJson)
+        {
+            Post("{\"type\":\"chat_msgs\",\"msgs\":" + msgsJson + "}");
+        }
+
+        public void PushChatTranslation(long id, string translation, string provider, string status)
+        {
+            Post("{\"type\":\"chat_tr\",\"id\":" + id.ToString()
+                + ",\"translation\":\"" + JsonEscape(translation)
+                + "\",\"provider\":\"" + JsonEscape(provider ?? "")
+                + "\",\"status\":\"" + JsonEscape(status ?? "")
+                + "\"}");
+        }
+
+        public void PushClearChat()
+        {
+            Post("{\"type\":\"clear_chat\"}");
+        }
+
+        public void PushComposeTr(long requestId, string textJson, string backJson, bool over,
+            string status = null, string error = null)
+        {
+            string msg = "{\"type\":\"compose_tr\",\"requestId\":" + requestId
+                + ",\"text\":" + textJson
+                + ",\"back\":" + backJson
+                + ",\"over\":" + (over ? "true" : "false");
+            if (status != null)
+                msg += ",\"status\":\"" + JsonEscape(status) + "\"";
+            if (error != null)
+                msg += ",\"error\":\"" + JsonEscape(error) + "\"";
+            msg += "}";
+            Post(msg);
+        }
+
+        public void PushReplyConfig(string lang, int charLimit)
+        {
+            Post("{\"type\":\"reply_config\",\"lang\":\"" + JsonEscape(lang)
+                + "\",\"charLimit\":" + charLimit + "}");
+        }
+
         void Post(string json)
         {
-            if (!IsReady || _webView.CoreWebView2 == null) return;
+            if (!IsReady) return;
+            if (_parent.InvokeRequired)
+            {
+                var j = json;
+                try { _parent.BeginInvoke(new Action(delegate { Post(j); })); }
+                catch { }
+                return;
+            }
             try { _webView.CoreWebView2.PostWebMessageAsJson(json); }
             catch { }
         }

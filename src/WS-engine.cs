@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace WSEngine
@@ -560,6 +562,232 @@ namespace WSEngine
                 return 0;
             }
 
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (i + 1 < args.Length && args[i] == "--translate-test")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string testText = args[i + 1];
+                    Console.WriteLine("=== GoogleGtxTranslator diagnostic ===");
+                    Console.WriteLine("Input: " + testText);
+                    Console.WriteLine();
+                    string tUrl, tHeaders, tBody, tException, tParsed;
+                    int tStatus;
+                    string tResult = GoogleGtxTranslator.DiagTranslate(
+                        testText, out tUrl, out tStatus, out tHeaders,
+                        out tBody, out tException, out tParsed);
+                    Console.WriteLine("URL: " + tUrl);
+                    Console.WriteLine();
+                    if (!string.IsNullOrEmpty(tException))
+                    {
+                        Console.WriteLine("EXCEPTION: " + tException);
+                    }
+                    else
+                    {
+                        Console.WriteLine("HTTP Status: " + tStatus);
+                        Console.WriteLine();
+                        Console.WriteLine("Response Headers:");
+                        Console.WriteLine(string.IsNullOrEmpty(tHeaders) ? "  (none)" : tHeaders);
+                        Console.WriteLine("Body (first 500 chars):");
+                        Console.WriteLine(string.IsNullOrEmpty(tBody) ? "  (empty)" : tBody);
+                        Console.WriteLine();
+                        Console.WriteLine("Parse result: " + tParsed);
+                    }
+                    Console.WriteLine();
+                    Console.WriteLine("Translation: " + (tResult ?? "(null — failed)"));
+                    return 0;
+                }
+                if (i + 2 < args.Length && args[i] == "--translate-test-out")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string ttText = args[i + 1];
+                    string ttLang = args[i + 2];
+                    Console.WriteLine("=== outgoing translate: pt → " + ttLang + " ===");
+                    Console.WriteLine("Input: " + ttText);
+                    Console.WriteLine();
+
+                    // Google
+                    Console.WriteLine("--- Google clients5 ---");
+                    // Build URL manually for outgoing direction
+                    string gUrl2Built = string.Format(
+                        "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&q={0}&sl=pt&tl={1}&dt=t",
+                        Uri.EscapeDataString(ttText), ttLang);
+                    Console.WriteLine("URL: " + gUrl2Built);
+                    // Use DiagTranslate for now with auto→target as approximation
+                    var gRaw2 = new GoogleGtxTranslator().Translate(ttText, "pt", ttLang);
+                    Console.WriteLine("Result: " + (gRaw2 ?? "(null)"));
+                    Console.WriteLine();
+
+                    // MyMemory
+                    Console.WriteLine("--- MyMemory ---");
+                    string mmLang2 = ttLang == "en" ? "en-GB" : (ttLang == "ru" ? "ru-RU" : ttLang);
+                    string mmUrl2 = string.Format(
+                        "https://api.mymemory.translated.net/get?q={0}&langpair=pt-BR|{1}",
+                        Uri.EscapeDataString(ttText), mmLang2);
+                    Console.WriteLine("URL: " + mmUrl2);
+                    var mmRaw2 = new MyMemoryTranslator("").Translate(ttText, "pt-BR", mmLang2);
+                    Console.WriteLine("Result: " + (mmRaw2 ?? "(null)"));
+                    return 0;
+                }
+                if (i + 1 < args.Length && args[i] == "--translate-test-dir")
+                {
+                    // --translate-test-dir <text> <lang> [--provider google|mymemory]
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string ttdText = args[i + 1];
+                    string ttdLang = i + 2 < args.Length && !args[i+2].StartsWith("--") ? args[i + 2] : "en";
+                    string ttdProvider = "all";
+                    for (int j = i + 1; j < args.Length - 1; j++)
+                        if (args[j] == "--provider") { ttdProvider = args[j + 1]; break; }
+
+                    Console.WriteLine("=== translate-test-dir: pt → " + ttdLang + " ===");
+                    Console.WriteLine("Input: " + ttdText);
+                    Console.WriteLine();
+
+                    if (ttdProvider == "all" || ttdProvider == "google")
+                    {
+                        Console.WriteLine("--- Google clients5 ---");
+                        string gUrl3, gBody3, gEx3, gParsed3;
+                        int gSt3;
+                        string gRes3 = GoogleGtxTranslator.DiagTranslateDir(ttdText, "pt", ttdLang,
+                            out gUrl3, out gSt3, out gBody3, out gEx3, out gParsed3);
+                        Console.WriteLine("URL: " + gUrl3);
+                        if (!string.IsNullOrEmpty(gEx3)) Console.WriteLine("EXCEPTION: " + gEx3);
+                        else { Console.WriteLine("HTTP " + gSt3); Console.WriteLine("Body: " + gBody3); Console.WriteLine("Parse: " + gParsed3); }
+                        Console.WriteLine("Result: " + (gRes3 ?? "(null)"));
+                        Console.WriteLine();
+                    }
+
+                    if (ttdProvider == "all" || ttdProvider == "mymemory")
+                    {
+                        Console.WriteLine("--- MyMemory ---");
+                        string mmLang3 = ttdLang == "en" ? "en-GB" : (ttdLang == "ru" ? "ru-RU" : ttdLang);
+                        string mmUrl3 = string.Format("https://api.mymemory.translated.net/get?q={0}&langpair=pt-BR|{1}",
+                            Uri.EscapeDataString(ttdText), mmLang3);
+                        Console.WriteLine("URL: " + mmUrl3);
+                        var mmRes3 = new MyMemoryTranslator("").Translate(ttdText, "pt-BR", mmLang3);
+                        Console.WriteLine("Result: " + (mmRes3 ?? "(null)"));
+                        Console.WriteLine();
+                    }
+                    return 0;
+                }
+                if (i + 1 < args.Length && args[i] == "--type-test")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string typeTestText = args[i + 1];
+                    Console.WriteLine("=== type-test: '" + typeTestText + "' ===");
+                    Console.WriteLine();
+
+                    // Static P/Invoke for the test (independent of MainForm instance)
+                    // Find Warspear window
+                    IntPtr ttHwnd = TypeTestHelper.FindWarspear();
+                    Console.WriteLine("FindWindow(Warspear Online): 0x" + ttHwnd.ToString("X"));
+
+                    if (ttHwnd != IntPtr.Zero)
+                    {
+                        bool ttSfw = TypeTestHelper.SetFg(ttHwnd);
+                        Console.WriteLine("SetForegroundWindow: " + ttSfw);
+                        System.Threading.Thread.Sleep(300);
+                    }
+                    else
+                    {
+                        Console.WriteLine("Warspear nao encontrado — digitando na janela ativa");
+                    }
+
+                    int ttSize = TypeTestHelper.InputSize();
+                    Console.WriteLine("sizeof(INPUT): " + ttSize);
+                    uint ttSent = TypeTestHelper.Type(typeTestText);
+                    int ttErr = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    Console.WriteLine(string.Format("SendInput: total={0} aceitos={1} GetLastWin32Error={2}",
+                        typeTestText.Length * 2, ttSent, ttErr));
+                    return 0;
+                }
+                if (i + 1 < args.Length && args[i] == "--chat-dump")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string chatDiag;
+                    var chatSegs = PcapngReader.ReadTcp(args[i + 1], "", out chatDiag);
+                    if (chatSegs.Count == 0) { Console.Error.WriteLine("chat-dump: no TCP payload: " + chatDiag); return 3; }
+                    var chatMsgs2 = TlvSplit.Parse(chatSegs).Messages;
+                    var chats = ChatDecoder.Extract(chatMsgs2);
+                    Console.WriteLine(string.Format("Found {0} chat messages in {1}", chats.Count, System.IO.Path.GetFileName(args[i + 1])));
+                    Console.WriteLine();
+                    Console.WriteLine(string.Format("{0,-8} {1,-10} {2,-12} {3,-6} {4}", "HDR(hex)", "CHANNEL", "SENDER", "LANG", "TEXT"));
+                    Console.WriteLine(new string('-', 80));
+                    foreach (var cm in chats)
+                    {
+                        string hdr = string.Format("{0:x2} {1:x2} {2:x2}", cm.Header[0], cm.Header[1], cm.Header[2]);
+                        string ch = cm.ChannelName;
+                        string chatText = cm.Text.Length > 50 ? cm.Text.Substring(0, 50) + "..." : cm.Text;
+                        Console.WriteLine(string.Format("{0,-8} {1,-10} {2,-12} {3,-6} {4}", hdr, ch, cm.Sender, cm.Lang, chatText));
+                    }
+                    // ── Hex dump of every tag=65 body ──────────────────────────────────
+                    Console.WriteLine();
+                    Console.WriteLine("=== RAW tag=65 bodies (use to find textStart offset) ===");
+                    int rawIdx = 0;
+                    foreach (var m in chatMsgs2)
+                    {
+                        if (m == null || m.Body == null || m.ClientToServer || m.Tag != 65) continue;
+                        rawIdx++;
+                        // Find matching decoded message (by sender_id at bytes 3-6)
+                        ChatMessage matchedCm = null;
+                        if (m.Body.Length >= 7)
+                        {
+                            uint sid = BitConverter.ToUInt32(m.Body, 3);
+                            foreach (var c in chats)
+                                if (c.SenderId == sid) { matchedCm = c; break; }
+                        }
+                        string header2 = string.Format("body#{0} len={1}", rawIdx, m.Body.Length);
+                        if (matchedCm != null)
+                            header2 += string.Format(" sender={0} channel={1} lang={2} textStart={3}",
+                                matchedCm.Sender, matchedCm.ChannelName, matchedCm.Lang, matchedCm.TextStart);
+                        Console.WriteLine();
+                        Console.WriteLine("--- " + header2 + " ---");
+                        var sbHex = new System.Text.StringBuilder();
+                        for (int hexOff = 0; hexOff < m.Body.Length; hexOff += 16)
+                        {
+                            sbHex.Clear();
+                            sbHex.Append(string.Format("{0:x4}  ", hexOff));
+                            for (int k = 0; k < 16; k++)
+                            {
+                                if (k == 8) sbHex.Append(" ");
+                                if (hexOff + k < m.Body.Length)
+                                    sbHex.Append(string.Format("{0:x2} ", m.Body[hexOff + k]));
+                                else
+                                    sbHex.Append("   ");
+                            }
+                            sbHex.Append(" |");
+                            for (int k = 0; k < 16 && hexOff + k < m.Body.Length; k++)
+                            {
+                                byte bb = m.Body[hexOff + k];
+                                sbHex.Append(bb >= 0x20 && bb <= 0x7e ? (char)bb : '.');
+                            }
+                            sbHex.Append("|");
+                            Console.WriteLine(sbHex.ToString());
+                        }
+                    }
+                    if (rawIdx == 0) Console.WriteLine("(none found)");
+                    return 0;
+                }
+                if (i + 1 < args.Length && args[i] == "--chat-rawlog")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    string rlDiag;
+                    var rlSegs = PcapngReader.ReadTcp(args[i + 1], "", out rlDiag);
+                    if (rlSegs.Count == 0) { Console.Error.WriteLine("chat-rawlog: no TCP payload: " + rlDiag); return 3; }
+                    var rlMsgs = TlvSplit.Parse(rlSegs).Messages;
+                    string rlLogsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "logs");
+                    string rlLogPath = Path.Combine(rlLogsDir, "chat-raw-" + DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl");
+                    int rlCount;
+                    using (var rlLogger = new ChatRawLogger(rlLogPath))
+                    {
+                        ChatDecoder.Extract(rlMsgs, rlLogger);
+                        rlCount = rlLogger.Count;
+                    }
+                    Console.WriteLine(string.Format("chat-rawlog: {0} tag=65 records → {1}", rlCount, rlLogPath));
+                    return 0;
+                }
+            }
+
             // GUI mode needs admin (dumpcap live-capture + ReadProcessMemory of the
             // game). Manifest is asInvoker so CLI modes (--replay, --probe-ids, etc.)
             // run without UAC; self-elevate here for the interactive path.
@@ -633,9 +861,35 @@ namespace WSEngine
 
     class MainForm : Form
     {
+        // ---- SendInput P/Invoke ----
+        [StructLayout(LayoutKind.Sequential)]
+        struct KEYBDINPUT
+        {
+            public ushort wVk, wScan;
+            public uint dwFlags, time;
+            public IntPtr dwExtraInfo;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MOUSEINPUT { public int dx, dy, mouseData; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+        [StructLayout(LayoutKind.Explicit)]
+        struct INPUT_UNION { [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public MOUSEINPUT mi; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct INPUT { public uint type; public INPUT_UNION u; }
+        const uint INPUT_KEYBOARD = 1, KEYEVENTF_UNICODE = 4, KEYEVENTF_KEYUP = 2;
+
+        [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int cbSize);
+        [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string wnd);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lp);
+        [DllImport("user32.dll", CharSet = CharSet.Auto)] static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
+        delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lp);
+        // ---- end P/Invoke ----
+
         readonly string root;
         readonly string capturesDir;
         readonly string configPath;
+        readonly string userdataDir;
         const string ServerIp = "79.127.137.247";   // fallback default; runtime IP vive em _activeServerIp
         string _activeServerIp = "79.127.137.247";
 
@@ -666,7 +920,7 @@ namespace WSEngine
         CheckBox chkPlayersOnly;
         Button btnReset;
         CheckBox chkAutoFollow;
-        Timer liveTimer;
+        System.Windows.Forms.Timer liveTimer;
         List<TlvMessage> curFrames = new List<TlvMessage>();
         List<TcpSegment> curSegs = new List<TcpSegment>();
         LiveStream _live;   // incremental reader of the pcap being captured
@@ -745,6 +999,20 @@ namespace WSEngine
         bool _healValidationLogged = false;
         DateTime fightBoutStart = DateTime.UtcNow;
 
+        // Chat + translation
+        readonly List<ChatMessage> _chatLog = new List<ChatMessage>();
+        readonly HashSet<string> _chatDedup = new HashSet<string>();
+        readonly HashSet<int> _loggedUnknownChannels = new HashSet<int>();
+        TranslationService _translationService;
+        bool _translationEnabled;
+        ChatRawLogger _chatRawLogger;
+
+        // Chat reply (compose) area
+        string _chatReplyLang = "en";
+        int _chatCharLimit = 100;
+        List<string> _noTranslateTerms = new List<string>();
+        int _composeVersion;  // incremented on each translate_compose; prevents stale pushes
+
         // Continuous capture — Warspear.exe drives capture lifetime.
         ProcessMonitor _pm;
         bool _userStoppedCapture;   // set when user clicks "Parar captura"; blocks auto-start
@@ -758,17 +1026,18 @@ namespace WSEngine
             GameData.Init(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data"));
             System.Console.WriteLine("[GameData] loaded " + GameData.MobCount + " mobs, " + GameData.ClassCount + " classes, " + GameData.SkillCount + " skills, " + GameData.UiStringCount + " ui strings");
             root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            userdataDir = root;
             capturesDir = Path.Combine(root, "captures");
-            GuildNames.Load(Path.Combine(root, "data", "guild-names.json"), Path.Combine(root, "ws-engine.guild-names.json"));
+            GuildNames.Load(Path.Combine(root, "data", "guild-names.json"), Path.Combine(userdataDir, "ws-engine.guild-names.json"));
 
-            configPath  = Path.Combine(root, "ws-engine.config.json");
-            nicknamesPath = Path.Combine(root, "ws-engine.nicknames.json");
-            autoNamesPath = Path.Combine(root, "ws-engine.known-players.json");
-            mePath = Path.Combine(root, "ws-engine.me.txt");
+            configPath  = Path.Combine(userdataDir, "ws-engine.config.json");
+            nicknamesPath = Path.Combine(userdataDir, "ws-engine.nicknames.json");
+            autoNamesPath = Path.Combine(userdataDir, "ws-engine.known-players.json");
+            mePath = Path.Combine(userdataDir, "ws-engine.me.txt");
             // First-run: seed live caches from committed data/seed/*.json.
             // Only copies when the live file is missing — never overwrites
             // the user's accumulated data.
-            SeedCacheIfMissing(root);
+            SeedCacheIfMissing(root, userdataDir);
 
             LoadNicknames();
             LoadAutoNames();
@@ -779,7 +1048,7 @@ namespace WSEngine
             try
             {
                 _db = new Database(Path.Combine(root, "ws-engine.db"));
-                int imported = _db.ImportLegacyJsons(root);
+                int imported = _db.ImportLegacyJsons(userdataDir);
                 System.Console.WriteLine("[DB] " + _db.StatsSummary() + " (imported legacy: " + imported + ")");
                 var seed = _db.LoadAllEntities();
                 foreach (var kv in seed)
@@ -821,7 +1090,7 @@ namespace WSEngine
             FormClosing += OnClosing;
 
             // Bout timer: pushes elapsed seconds to JS UI every second while capturing.
-            var boutTimer = new Timer { Interval = 1000 };
+            var boutTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             boutTimer.Tick += (s, e) =>
             {
                 if (_currentBoutId > 0 && _webHost != null && _webHost.IsReady)
@@ -851,19 +1120,19 @@ namespace WSEngine
             AppendLog("Idle. Nothing running. Follow the steps in the Capture panel to start.");
 
             // Reload memory-scan JSONs every 3s regardless of capture state.
-            var memReload = new Timer { Interval = 3000 };
+            var memReload = new System.Windows.Forms.Timer { Interval = 3000 };
             memReload.Tick += (s, e) =>
             {
                 try
                 {
-                    LoadJsonNamesInto(Path.Combine(root, "ws-engine.mem-players.json"), autoNameCache);
+                    LoadJsonNamesInto(Path.Combine(userdataDir, "ws-engine.mem-players.json"), autoNameCache);
                     // Class file needs the same refresh cadence — otherwise class
                     // icons only appear when LivePoll runs (i.e. while capturing).
                     // Also refreshes them while Warspear is loaded but the user
                     // is still on Nova luta / bout idle.
-                    LoadJsonClassesInto(Path.Combine(root, "ws-engine.mem-player-classes.json"), playerClassId);
+                    LoadJsonClassesInto(Path.Combine(userdataDir, "ws-engine.mem-player-classes.json"), playerClassId);
                     playerGuildMap = new Dictionary<uint, string>();
-                    LoadJsonNamesInto(Path.Combine(root, "ws-engine.mem-player-guilds.json"), playerGuildMap);
+                    LoadJsonNamesInto(Path.Combine(userdataDir, "ws-engine.mem-player-guilds.json"), playerGuildMap);
                     curMemGuilds = LoadMemGuilds();
                 }
                 catch { }
@@ -937,8 +1206,92 @@ namespace WSEngine
                 try { return new Dictionary<uint, int>(_playerClassIdSyncRef); }
                 catch { return null; }
             };
-            CommunitySync.Init(root, communityUrl, communityKey, communityEnabled, ver);
+            CommunitySync.Init(userdataDir, communityUrl, communityKey, communityEnabled, ver);
             CommunitySync.SeedFromCache(autoNameCache, playerClassId);
+            // ──────────────────────────────────────────────────────────────────────────────
+
+            // ── Translation service setup ──
+            bool translationEnabled = true;
+            string mymemoryEmail = "";
+            string glossaryRelPath = "assets/glossary.json";
+            try
+            {
+                if (File.Exists(configPath))
+                {
+                    string cfgBody = File.ReadAllText(configPath);
+                    var mTrEn = System.Text.RegularExpressions.Regex.Match(cfgBody,
+                        "\"translation\"\\s*:\\s*\\{[^}]*\"enabled\"\\s*:\\s*(true|false)");
+                    if (mTrEn.Success) translationEnabled = (mTrEn.Groups[1].Value == "true");
+                    var mEmail = System.Text.RegularExpressions.Regex.Match(cfgBody,
+                        "\"translation\"\\s*:\\s*\\{[^}]*\"mymemoryEmail\"\\s*:\\s*\"([^\"]*)\"");
+                    if (mEmail.Success) mymemoryEmail = mEmail.Groups[1].Value;
+                    var mGloss = System.Text.RegularExpressions.Regex.Match(cfgBody,
+                        "\"translation\"\\s*:\\s*\\{[^}]*\"glossary\"\\s*:\\s*\"([^\"]*)\"");
+                    if (mGloss.Success) glossaryRelPath = mGloss.Groups[1].Value;
+                }
+            }
+            catch { }
+            if (translationEnabled)
+            {
+                var transProviders = new List<ITranslator>();
+                transProviders.Add(new GoogleGtxTranslator());
+                transProviders.Add(new MyMemoryTranslator(mymemoryEmail));
+                string glossaryPath = Path.Combine(root, glossaryRelPath.Replace('/', '\\'));
+                var glossary = Glossary.Load(glossaryPath);
+                _translationService = new TranslationService(this, _db, transProviders.ToArray(), glossary, OnChatTranslated, AppendLog);
+            }
+            _translationEnabled = translationEnabled;
+
+            // ── Raw chat log ──
+            bool chatRawLog = false;   // grava as conversas em logs/; só liga quem pedir na configuração
+            try
+            {
+                if (File.Exists(configPath))
+                {
+                    string cfgBodyRaw = File.ReadAllText(configPath);
+                    var mRaw = System.Text.RegularExpressions.Regex.Match(cfgBodyRaw, "\"chatRawLog\"\\s*:\\s*(true|false)");
+                    if (mRaw.Success) chatRawLog = (mRaw.Groups[1].Value == "true");
+                }
+            }
+            catch { }
+            if (chatRawLog)
+            {
+                string logsDir = Path.Combine(root, "logs");
+                string logPath = Path.Combine(logsDir, "chat-raw-" + DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl");
+                _chatRawLogger = new ChatRawLogger(logPath);
+            }
+            // ── Chat compose (reply area) config ──
+            try
+            {
+                if (File.Exists(configPath))
+                {
+                    string cfg = File.ReadAllText(configPath);
+                    var mLang = Regex.Match(cfg, "\"chatReplyLang\"\\s*:\\s*\"([^\"]*)\"");
+                    if (mLang.Success && !string.IsNullOrEmpty(mLang.Groups[1].Value))
+                        _chatReplyLang = mLang.Groups[1].Value;
+                    var mLimit = Regex.Match(cfg, "\"chatCharLimit\"\\s*:\\s*(\\d+)");
+                    if (mLimit.Success) int.TryParse(mLimit.Groups[1].Value, out _chatCharLimit);
+                }
+            }
+            catch { }
+
+            // Load noTranslate terms from glossary
+            try
+            {
+                string glossaryPath = Path.Combine(root, "assets\\glossary.json");
+                if (File.Exists(glossaryPath))
+                {
+                    string gJson = File.ReadAllText(glossaryPath, Encoding.UTF8);
+                    // Simple array parse: "noTranslate": ["a","b",...]
+                    var mArr = Regex.Match(gJson, "\"noTranslate\"\\s*:\\s*\\[([^\\]]+)\\]");
+                    if (mArr.Success)
+                    {
+                        foreach (Match mItem in Regex.Matches(mArr.Groups[1].Value, "\"([^\"]+)\""))
+                            _noTranslateTerms.Add(mItem.Groups[1].Value);
+                    }
+                }
+            }
+            catch { }
             // ──────────────────────────────────────────────────────────────────────────────
 
             SetStatus("Parado", Theme.Muted);
@@ -1077,7 +1430,7 @@ namespace WSEngine
                 AppendLog("[server-discovery] IP mudou " + oldIp + " → " + ip + " — restart capture");
                 StopCapture();
                 // Pequeno delay pra dumpcap encerrar limpo antes de re-abrir
-                var t = new Timer { Interval = 500 };
+                var t = new System.Windows.Forms.Timer { Interval = 500 };
                 t.Tick += (s, ev) => { t.Stop(); t.Dispose(); if (!_userStoppedCapture) StartCapture(); };
                 t.Start();
             }
@@ -1094,7 +1447,7 @@ namespace WSEngine
         void BuildCaptureTab(Control host)
         {
             // Live poll timer — polls the running pcap every 1.5s.
-            liveTimer = new Timer { Interval = 1500 };
+            liveTimer = new System.Windows.Forms.Timer { Interval = 1500 };
             liveTimer.Tick += (s, e) => LivePoll();
 
             // Hidden container for legacy config fields that capture-control logic still touches.
@@ -1392,6 +1745,42 @@ namespace WSEngine
                 }
                 catch { }
 
+                // Extract full chat messages (text + sender) for Chat tab
+                try
+                {
+                    var newChats = ChatDecoder.Extract(curFrames, _chatRawLogger);
+                    var toSend = new List<ChatMessage>();
+                    foreach (var cm in newChats)
+                    {
+                        if (_chatDedup.Contains(cm.DedupKey)) continue;
+                        _chatDedup.Add(cm.DedupKey);
+                        cm.Id = ChatMessage.NextId();
+                        _chatLog.Add(cm);
+                        // Log first occurrence of unmapped channel bytes
+                        if (!ChatDecoder.IsKnown(cm.Channel) && _loggedUnknownChannels.Add(cm.Channel))
+                            AppendLog(string.Format("[chat] canal novo 0x{0:x2} visto em '{1}' — adicionar em ChatDecoder.ChannelNames", cm.Channel, cm.Sender));
+                        if (cm.Realigned)
+                            AppendLog(string.Format("[chat] realinhado 1 byte em {0}", cm.Sender));
+                        // All non-PT messages start as manual_pending — user clicks 🌐 to translate
+                        if (_translationService != null && cm.Lang != "pt")
+                            cm.Status = "manual_pending";
+                        toSend.Add(cm);
+                    }
+                    if (toSend.Count > 0 && _webHost != null && _webHost.IsReady)
+                    {
+                        var sb2 = new System.Text.StringBuilder();
+                        sb2.Append("[");
+                        for (int ci = 0; ci < toSend.Count; ci++)
+                        {
+                            if (ci > 0) sb2.Append(",");
+                            sb2.Append(SerializeChatMsg(toSend[ci]));
+                        }
+                        sb2.Append("]");
+                        _webHost.PushChatMsgs(sb2.ToString());
+                    }
+                }
+                catch { }
+
                 // [Task 3 Fase B] Byte-scan tag=492 removido do pipeline live.
                 // Probe _probe-name-inner-tag.ps1 confirmou: 100% dos hits em
                 // tag=492 caem em tag=65 chat nested — agora coberto pelo
@@ -1449,11 +1838,11 @@ namespace WSEngine
                 if (allHeals == null) allHeals = ExtractHeals(curFrames);
 
                 // Refresh name/guild maps from memscan.
-                string memPath = Path.Combine(root, "ws-engine.mem-players.json");
+                string memPath = Path.Combine(userdataDir, "ws-engine.mem-players.json");
                 LoadJsonNamesInto(memPath, autoNameCache);
                 playerGuildMap = new Dictionary<uint, string>();
-                LoadJsonNamesInto(Path.Combine(root, "ws-engine.mem-player-guilds.json"), playerGuildMap);
-                LoadJsonClassesInto(Path.Combine(root, "ws-engine.mem-player-classes.json"), playerClassId);
+                LoadJsonNamesInto(Path.Combine(userdataDir, "ws-engine.mem-player-guilds.json"), playerGuildMap);
+                LoadJsonClassesInto(Path.Combine(userdataDir, "ws-engine.mem-player-classes.json"), playerClassId);
 
                 // Filter by reset threshold.
                 var events = resetAtTime < 0 ? allEvents : allEvents.Where(e => e.Time >= resetAtTime).ToList();
@@ -2038,7 +2427,7 @@ namespace WSEngine
                 oldFileLen / (1024 * 1024), _rotationCount));
             try { StopCapture(); } catch { }
             // Pequeno delay via Timer pra dumpcap encerrar antes de reiniciar.
-            var t = new Timer { Interval = 400 };
+            var t = new System.Windows.Forms.Timer { Interval = 400 };
             t.Tick += (s, ev) =>
             {
                 t.Stop(); t.Dispose();
@@ -2580,14 +2969,14 @@ namespace WSEngine
             LoadJsonNamesInto(autoNamesPath, autoNameCache);
             // Also merge memory-scan results (from memscan.exe). Overwrites packet-derived
             // names since memory holds the game's own authoritative name table.
-            string memPath = Path.Combine(root, "ws-engine.mem-players.json");
+            string memPath = Path.Combine(userdataDir, "ws-engine.mem-players.json");
             LoadJsonNamesInto(memPath, autoNameCache);
         }
 
         // Seed live cache from data/seed/ on first run. Copies only if the
         // live file is missing OR empty (2-byte "{}"). Never overwrites a
         // populated live cache. Public game data only — no nicknames/me.txt.
-        static void SeedCacheIfMissing(string root)
+        static void SeedCacheIfMissing(string root, string userdataDir)
         {
             string seedDir = Path.Combine(root, "data", "seed");
             if (!Directory.Exists(seedDir)) return;
@@ -2602,7 +2991,7 @@ namespace WSEngine
             {
                 try
                 {
-                    string live = Path.Combine(root, f);
+                    string live = Path.Combine(userdataDir, f);
                     string seed = Path.Combine(seedDir, f);
                     if (!File.Exists(seed)) continue;
                     if (File.Exists(live) && new FileInfo(live).Length > 3) continue;
@@ -2657,7 +3046,7 @@ namespace WSEngine
         List<string> LoadMemGuilds()
         {
             var result = new List<string>();
-            string path = Path.Combine(root, "ws-engine.mem-guilds.json");
+            string path = Path.Combine(userdataDir, "ws-engine.mem-guilds.json");
             if (!File.Exists(path)) return result;
             try
             {
@@ -2964,6 +3353,356 @@ namespace WSEngine
         {
             if (s == null) return "";
             return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "");
+        }
+
+        static string SerializeChatMsg(ChatMessage cm)
+        {
+            return string.Format(
+                "{{\"id\":{0},\"ts\":\"{1}\",\"channel\":{2},\"channelName\":\"{3}\",\"sender\":\"{4}\",\"text\":\"{5}\",\"lang\":\"{6}\",\"status\":\"{7}\"}}",
+                cm.Id,
+                cm.Ts.ToString("HH:mm:ss"),
+                cm.Channel,
+                WebViewHost_JsonEscape(cm.ChannelName ?? "?"),
+                WebViewHost_JsonEscape(cm.Sender ?? ""),
+                WebViewHost_JsonEscape(cm.Text ?? ""),
+                cm.Lang ?? "?",
+                cm.Status ?? "raw"
+            );
+        }
+
+        static string WebViewHost_JsonEscape(string s)
+        {
+            if (s == null) return "";
+            var sb = new System.Text.StringBuilder(s.Length);
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"':  sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // ---- Chat compose (reply area) helpers ----
+
+        void HandleTranslateCompose(string text, string targetLang, List<string> senderNames, int version, long requestId = 0)
+        {
+            var noTranslate = new List<string>(_noTranslateTerms);
+            foreach (var s in senderNames)
+                if (!noTranslate.Contains(s)) noTranslate.Add(s);
+            var host = _webHost;
+            var capturedCfgPath = configPath;
+            int capturedCharLimit = _chatCharLimit;
+            new Thread(() =>
+            {
+                string translated = null;
+                string failReason = null;
+                try
+                {
+                    PersistLogLine(string.Format("[tr-out] inicio: texto='{0}' lang={1} v{2}", text, targetLang, version));
+                    Dictionary<string, string> tokenMap;
+                    string protectedText = ProtectTerms(text, noTranslate, out tokenMap);
+
+                    // 1. Google clients5 (pt → targetLang)
+                    try
+                    {
+                        var google = new GoogleGtxTranslator();
+                        PersistLogLine("[tr-out] google: tentando...");
+                        string raw = google.Translate(protectedText, "pt", targetLang);
+                        if (raw != null)
+                        {
+                            translated = RestoreTerms(raw, tokenMap);
+                            PersistLogLine("[tr-out] google: OK → '" + translated + "'");
+                        }
+                        else
+                        {
+                            failReason = "google retornou null";
+                            PersistLogLine("[tr-out] google: retornou null");
+                        }
+                    }
+                    catch (Exception gex)
+                    {
+                        failReason = "google: " + gex.GetType().Name + ": " + gex.Message;
+                        PersistLogLine("[tr-out] google falhou: " + failReason);
+                    }
+
+                    // 2. MyMemory fallback
+                    if (translated == null)
+                    {
+                        try
+                        {
+                            string mmEmail = "";
+                            if (File.Exists(capturedCfgPath))
+                            {
+                                var mEmail = Regex.Match(File.ReadAllText(capturedCfgPath),
+                                    "\"mymemoryEmail\"\\s*:\\s*\"([^\"]*)\"");
+                                if (mEmail.Success) mmEmail = mEmail.Groups[1].Value;
+                            }
+                            var mm = new MyMemoryTranslator(mmEmail);
+                            PersistLogLine("[tr-out] mymemory: tentando...");
+                            string raw2 = mm.Translate(protectedText, "pt-BR", TargetLangToMyMemory(targetLang));
+                            if (raw2 != null)
+                            {
+                                translated = RestoreTerms(raw2, tokenMap);
+                                PersistLogLine("[tr-out] mymemory: OK → '" + translated + "'");
+                                failReason = null;
+                            }
+                            else
+                            {
+                                string mmFail = "mymemory retornou null";
+                                PersistLogLine("[tr-out] " + mmFail);
+                                failReason = failReason != null ? failReason + "; " + mmFail : mmFail;
+                            }
+                        }
+                        catch (Exception mex)
+                        {
+                            string mmFail = "mymemory: " + mex.GetType().Name + ": " + mex.Message;
+                            PersistLogLine("[tr-out] " + mmFail);
+                            failReason = failReason != null ? failReason + "; " + mmFail : mmFail;
+                        }
+                    }
+
+                    if (_composeVersion != version)
+                    {
+                        PersistLogLine("[tr-out] descartado (versao desatualizada)");
+                        return;
+                    }
+
+                    if (translated != null)
+                    {
+                        string backTranslation = null;
+                        try
+                        {
+                            var gBack = new GoogleGtxTranslator();
+                            backTranslation = gBack.Translate(translated, targetLang, "pt-BR");
+                        }
+                        catch { }
+
+                        bool over = translated.Length > capturedCharLimit;
+                        string trJson = "\"" + JsonEscapeStr(translated) + "\"";
+                        string btJson = backTranslation != null
+                            ? "\"" + JsonEscapeStr(backTranslation) + "\""
+                            : "null";
+
+                        if (host != null && host.IsReady)
+                            host.PushComposeTr(requestId, trJson, btJson, over, "ok", null);
+                        PersistLogLine("[tr-out] pushed ok, over=" + over);
+                    }
+                    else
+                    {
+                        string errMsg = failReason ?? "ambos falharam";
+                        if (host != null && host.IsReady)
+                            host.PushComposeTr(requestId, "null", "null", false, "error", errMsg);
+                        PersistLogLine("[tr-out] pushed error: " + errMsg);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    PersistLogLine("[tr-out] exception: " + ex.GetType().Name + ": " + ex.Message);
+                    try
+                    {
+                        if (_composeVersion == version && host != null && host.IsReady)
+                            host.PushComposeTr(requestId, "null", "null", false, "error", ex.Message);
+                    }
+                    catch { }
+                }
+            }) { IsBackground = true }.Start();
+        }
+
+        static string TargetLangToMyMemory(string lang)
+        {
+            // MyMemory uses langpair like "pt-BR|en-GB" so we need the right variant
+            switch (lang)
+            {
+                case "en": return "en-GB";
+                case "ru": return "ru-RU";
+                case "zh-CN": return "zh-CN";
+                case "pt-PT": return "pt-PT";
+                default: return lang;
+            }
+        }
+
+        static string ProtectTerms(string text, List<string> terms, out Dictionary<string, string> tokenMap)
+        {
+            tokenMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (terms == null || terms.Count == 0) return text;
+            var sorted = new List<string>(terms);
+            sorted.Sort((a, b) => b.Length.CompareTo(a.Length));
+            int idx = 0;
+            foreach (var term in sorted)
+            {
+                if (string.IsNullOrEmpty(term) || term.Length < 2) continue;
+                // Unicode word-boundary: not preceded/followed by letter or digit
+                string pat = "(?<![\\p{L}\\p{N}])" + Regex.Escape(term) + "(?![\\p{L}\\p{N}])";
+                try
+                {
+                    if (!Regex.IsMatch(text, pat, RegexOptions.IgnoreCase)) continue;
+                    string token = "«T" + idx + "»";
+                    tokenMap[token] = term;
+                    text = Regex.Replace(text, pat, token, RegexOptions.IgnoreCase);
+                    idx++;
+                }
+                catch { }
+            }
+            return text;
+        }
+
+        static string RestoreTerms(string text, Dictionary<string, string> tokenMap)
+        {
+            if (tokenMap == null) return text;
+            foreach (var kv in tokenMap)
+                text = text.Replace(kv.Key, kv.Value);
+            return text;
+        }
+
+        static string JsonEscapeStr(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("\"", "\\\"")
+                    .Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t");
+        }
+
+        static string JsonDecodeStr(string s)
+        {
+            if (s == null) return "";
+            var sb = new StringBuilder(s.Length);
+            int i2 = 0;
+            while (i2 < s.Length)
+            {
+                char c = s[i2++];
+                if (c == '\\' && i2 < s.Length)
+                {
+                    char esc = s[i2++];
+                    switch (esc)
+                    {
+                        case '"': sb.Append('"'); break;
+                        case '\\': sb.Append('\\'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (i2 + 4 <= s.Length)
+                            {
+                                string hex = s.Substring(i2, 4); i2 += 4;
+                                int val;
+                                if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out val))
+                                    sb.Append((char)val);
+                                else { sb.Append('\\'); sb.Append('u'); sb.Append(hex); }
+                            }
+                            break;
+                        default: sb.Append(esc); break;
+                    }
+                }
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        void TypeToGame(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            text = text.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ").Trim();
+            if (string.IsNullOrEmpty(text)) return;
+
+            int inputSize = Marshal.SizeOf(typeof(INPUT));
+            PersistLogLine(string.Format("[type-game] text='{0}' len={1} sizeof(INPUT)={2}", text, text.Length, inputSize));
+
+            IntPtr hwnd = FindWarspearWindow();
+            PersistLogLine("[type-game] hwnd=0x" + hwnd.ToString("X"));
+
+            if (hwnd != IntPtr.Zero)
+            {
+                bool sfwOk = SetForegroundWindow(hwnd);
+                PersistLogLine("[type-game] SetForegroundWindow=" + sfwOk);
+                Thread.Sleep(200);
+            }
+            else
+            {
+                PersistLogLine("[type-game] WARN: janela Warspear nao encontrada — digitando na janela ativa");
+            }
+
+            var inputs = new List<INPUT>(text.Length * 2);
+            foreach (char c in text)
+            {
+                var kd = new INPUT { type = INPUT_KEYBOARD };
+                kd.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE };
+                var ku = new INPUT { type = INPUT_KEYBOARD };
+                ku.u.ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)c, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+                inputs.Add(kd);
+                inputs.Add(ku);
+            }
+
+            uint sent = SendInput((uint)inputs.Count, inputs.ToArray(), inputSize);
+            int lastErr = Marshal.GetLastWin32Error();
+            PersistLogLine(string.Format("[type-game] SendInput: total={0} aceitos={1} GetLastWin32Error={2}",
+                inputs.Count, sent, lastErr));
+            if (sent != (uint)inputs.Count)
+                PersistLogLine("[type-game] WARN: nem todos os inputs aceitos — verifique o log acima");
+            else
+                PersistLogLine("[type-game] OK");
+        }
+
+        IntPtr FindWarspearWindow()
+        {
+            IntPtr hwnd = FindWindow(null, "Warspear Online");
+            if (hwnd != IntPtr.Zero && IsWindowVisible(hwnd)) return hwnd;
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr h, IntPtr _)
+            {
+                if (!IsWindowVisible(h)) return true;
+                var sb = new StringBuilder(256);
+                GetWindowText(h, sb, 256);
+                if (sb.ToString().IndexOf("Warspear", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    found = h;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        void SaveConfigKey(string key, string value)
+        {
+            try
+            {
+                string json = File.Exists(configPath) ? File.ReadAllText(configPath, Encoding.UTF8) : "{}";
+                // Replace existing key
+                string pattern = "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"[^\"]*\"";
+                string replacement = "\"" + key + "\": \"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+                if (Regex.IsMatch(json, pattern))
+                {
+                    json = Regex.Replace(json, pattern, replacement);
+                }
+                else
+                {
+                    // Insert before closing brace
+                    int lastBrace = json.LastIndexOf('}');
+                    if (lastBrace >= 0)
+                        json = json.Substring(0, lastBrace).TrimEnd().TrimEnd(',')
+                               + ",\n  " + replacement + "\n}";
+                }
+                File.WriteAllText(configPath, json, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        // ---- end compose helpers ----
+
+        void OnChatTranslated(ChatMessage msg)
+        {
+            if (_webHost == null || !_webHost.IsReady) return;
+            _webHost.PushChatTranslation(msg.Id, msg.Translation ?? "", msg.Provider ?? "", msg.Status ?? "error");
         }
 
         // Bout = logical fight segment. Reset dmg/recv/heal/DPS/MAX + start new
@@ -3457,15 +4196,14 @@ namespace WSEngine
                 BeginInvoke((Action)(() => HandleUiCommand(cmd, argsJson)));
                 return;
             }
+            PersistLogLine("[cmd] dispatch: " + cmd + " args=" + (argsJson ?? "(null)"));
             switch (cmd)
             {
                 case "ready":
-                    // JS acabou de terminar de bootar. Sincroniza estado real
-                    // do botão captura AGORA — antes disso JS pode ter
-                    // renderizado default do HTML.
                     AppendLog("[cmd] ready — sync capture state: " + (IsCapturing() ? "running" : "stopped"));
                     _webHost.PushStatus(IsCapturing() ? "Capturando" : "Pronto — clique em ▶ para iniciar");
                     _webHost.PushCapture(IsCapturing() ? "running" : "stopped");
+                    _webHost.PushReplyConfig(_chatReplyLang, _chatCharLimit);
                     break;
                 case "toggle":
                     // Bout ≠ capture. Only end/start a bout — do NOT touch the
@@ -3555,6 +4293,101 @@ namespace WSEngine
                 case "capture-open-folder":
                     CaptureHistory.RevealInExplorer(capturesDir);
                     break;
+                case "chat-channel-filter":
+                    // no-op: filter is client-side in JS
+                    break;
+                case "chat_reply_lang_save":
+                {
+                    var mSaveLang = Regex.Match(argsJson ?? "", "\"lang\"\\s*:\\s*\"([^\"]*)\"");
+                    if (mSaveLang.Success)
+                    {
+                        _chatReplyLang = mSaveLang.Groups[1].Value;
+                        SaveConfigKey("chatReplyLang", _chatReplyLang);
+                    }
+                    break;
+                }
+                case "translate_compose":
+                {
+                    var mTxt = Regex.Match(argsJson ?? "", "\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                    var mTLang = Regex.Match(argsJson ?? "", "\"targetLang\"\\s*:\\s*\"([^\"]*)\"");
+                    var mReqId = Regex.Match(argsJson ?? "", "\"requestId\"\\s*:\\s*(\\d+)");
+                    if (mTxt.Success && mTLang.Success)
+                    {
+                        string compText = JsonDecodeStr(mTxt.Groups[1].Value);
+                        string compLang = mTLang.Groups[1].Value;
+                        long compReqId = mReqId.Success ? long.Parse(mReqId.Groups[1].Value) : 0;
+                        AppendLog(string.Format("[tr-out] '{0}' → {1} (reqId={2})", compText, compLang, compReqId));
+                        var senders = new List<string>();
+                        foreach (var cm in _chatLog)
+                            if (!string.IsNullOrEmpty(cm.Sender) && !senders.Contains(cm.Sender))
+                                senders.Add(cm.Sender);
+                        int thisVersion = Interlocked.Increment(ref _composeVersion);
+                        HandleTranslateCompose(compText, compLang, senders, thisVersion, compReqId);
+                    }
+                    else
+                    {
+                        PersistLogLine("[tr-out] regex falhou: txt=" + mTxt.Success + " tlang=" + mTLang.Success + " args=" + (argsJson ?? "(null)"));
+                    }
+                    break;
+                }
+                case "type_to_game":
+                {
+                    var mTypeTxt = Regex.Match(argsJson ?? "", "\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                    if (mTypeTxt.Success)
+                    {
+                        string typeText = Regex.Unescape(mTypeTxt.Groups[1].Value);
+                        // Run on background thread so UI doesn't freeze during sleep+type
+                        new Thread(() => TypeToGame(typeText)) { IsBackground = true }.Start();
+                    }
+                    break;
+                }
+                case "clear_chat":
+                    _chatLog.Clear();
+                    // _chatDedup is intentionally NOT cleared: LivePoll re-reads the pcap from
+                    // the beginning every 1.5s, and the dedup set prevents already-seen messages
+                    // from being re-sent. Clearing it would cause all messages in the current
+                    // pcap to flood back in on the next poll.
+                    if (_webHost != null && _webHost.IsReady) _webHost.PushClearChat();
+                    break;
+                case "translate_msg":
+                {
+                    var mMsgId = Regex.Match(argsJson ?? "", "\"id\"\\s*:\\s*(\\d+)");
+                    long msgId = 0;
+                    if (mMsgId.Success) long.TryParse(mMsgId.Groups[1].Value, out msgId);
+                    if (msgId > 0 && _translationService != null)
+                    {
+                        foreach (var cm2 in _chatLog)
+                        {
+                            if (cm2.Id == msgId && cm2.Status == "manual_pending")
+                            {
+                                cm2.Status = "pending";
+                                _translationService.Enqueue(cm2);
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+                case "retranslate_msg":
+                {
+                    var mRId = Regex.Match(argsJson ?? "", "\"id\"\\s*:\\s*(\\d+)");
+                    long rMsgId = 0;
+                    if (mRId.Success) long.TryParse(mRId.Groups[1].Value, out rMsgId);
+                    if (rMsgId > 0 && _translationService != null)
+                    {
+                        foreach (var cm2 in _chatLog)
+                        {
+                            if (cm2.Id == rMsgId)
+                            {
+                                cm2.ForceRetranslate = true;
+                                cm2.Status = "pending";
+                                _translationService.Enqueue(cm2);
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
             }
         }
 
@@ -4295,6 +5128,64 @@ namespace WSEngine
         void PersistLogLine(string msg)
         {
             PersistLog("[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + Environment.NewLine);
+        }
+    }
+
+    static class TypeTestHelper
+    {
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct TT_KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct TT_MOUSEINPUT { public int dx, dy, mouseData; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+        struct TT_UNION { [System.Runtime.InteropServices.FieldOffset(0)] public TT_KEYBDINPUT ki; [System.Runtime.InteropServices.FieldOffset(0)] public TT_MOUSEINPUT mi; }
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        struct TT_INPUT { public uint type; public TT_UNION u; }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+        static extern uint SendInput(uint n, TT_INPUT[] inputs, int cbSize);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern IntPtr FindWindow(string cls, string wnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool SetForegroundWindow(IntPtr hwnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool IsWindowVisible(IntPtr hwnd);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lp);
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+        static extern int GetWindowText(IntPtr hwnd, StringBuilder sb, int max);
+        delegate bool EnumWindowsProc(IntPtr h, IntPtr lp);
+
+        public static IntPtr FindWarspear()
+        {
+            IntPtr h = FindWindow(null, "Warspear Online");
+            if (h != IntPtr.Zero && IsWindowVisible(h)) return h;
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr wh, IntPtr _)
+            {
+                if (!IsWindowVisible(wh)) return true;
+                var sb = new StringBuilder(256);
+                GetWindowText(wh, sb, 256);
+                if (sb.ToString().IndexOf("Warspear", StringComparison.OrdinalIgnoreCase) >= 0)
+                { found = wh; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+        public static bool SetFg(IntPtr hwnd) { return SetForegroundWindow(hwnd); }
+        public static int InputSize() { return System.Runtime.InteropServices.Marshal.SizeOf(typeof(TT_INPUT)); }
+        public static uint Type(string text)
+        {
+            const uint KBD = 1, UNICODE = 4, KEYUP = 2;
+            var inputs = new TT_INPUT[text.Length * 2];
+            for (int i = 0; i < text.Length; i++)
+            {
+                inputs[i * 2].type = KBD;
+                inputs[i * 2].u.ki = new TT_KEYBDINPUT { wVk = 0, wScan = (ushort)text[i], dwFlags = UNICODE };
+                inputs[i * 2 + 1].type = KBD;
+                inputs[i * 2 + 1].u.ki = new TT_KEYBDINPUT { wVk = 0, wScan = (ushort)text[i], dwFlags = UNICODE | KEYUP };
+            }
+            return SendInput((uint)inputs.Length, inputs, System.Runtime.InteropServices.Marshal.SizeOf(typeof(TT_INPUT)));
         }
     }
 }

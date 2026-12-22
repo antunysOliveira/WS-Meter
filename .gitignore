@@ -16,6 +16,7 @@ WS-engine.exe.WebView2/
 # Capturas e dumps
 captures/
 dumps/
+logs/
 snapshots/
 
 # Build side-effects (recompila a hora que quiser)

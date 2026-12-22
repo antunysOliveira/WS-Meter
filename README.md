@@ -27,6 +27,12 @@
 - Quem morreu fica cinza, com o tempo no chão.
 - Filtro por guilda, só mortos e só a sua PT.
 
+**Aba Chat** — o chat do jogo, com tradução:
+- Mensagens por canal; dá pra ocultar os canais que não interessam.
+- Botão pra traduzir uma mensagem, e campo pra escrever em português e traduzir pra inglês, russo ou mandarim.
+- **Colocar no jogo** digita o texto na janela do Warspear, como se fosse o teclado. Só acontece quando você clica ou aperta Ctrl+Enter.
+- A tradução usa Google e MyMemory: o texto que você manda traduzir vai pra esses sites. Mensagem que você não traduz não sai do PC.
+
 **Configurações** (engrenagem no topo) — escolha quais buffs e colunas aparecem e o que entra no texto copiado.
 
 **Captura automática:**
@@ -56,7 +62,7 @@ Passo-a-passo em [`SETUP.md`](SETUP.md). Rápido:
 ## Perguntas frequentes
 
 **É trapaça? Vai me banir?**
-Não. O programa **só lê** o tráfego de rede e a memória do jogo — não injeta nada, não modifica pacote, não fala com o servidor. É o mesmo tipo de ferramenta que existe pra WoW (Details) e outros MMOs. Uso por conta e risco.
+Não. O programa **só lê** o tráfego de rede e a memória do jogo — não injeta nada, não modifica pacote, não fala com o servidor. A única coisa que ele escreve no jogo é o texto do chat, digitado como teclado, quando você clica em **Colocar no jogo** ou aperta Ctrl+Enter. É o mesmo tipo de ferramenta que existe pra WoW (Details) e outros MMOs. Uso por conta e risco.
 
 **Preciso deixar rodando junto?**
 Sim. Abre antes de logar OU depois. Se abrir depois, algumas informações (classes de pets, pessoas que entraram antes) podem estar incompletas até a próxima troca de área.

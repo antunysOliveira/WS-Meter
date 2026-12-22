@@ -129,7 +129,16 @@ namespace WSEngine
                 "  pct REAL NOT NULL," +
                 "  latencia_mediana_ms INTEGER NOT NULL" +
                 ");" +
-                "CREATE INDEX IF NOT EXISTS ix_class_metrics_session ON class_metrics(session_id);";
+                "CREATE INDEX IF NOT EXISTS ix_class_metrics_session ON class_metrics(session_id);" +
+                "CREATE TABLE IF NOT EXISTS translations (" +
+                "  src_text TEXT NOT NULL," +
+                "  src_lang TEXT," +
+                "  dst_lang TEXT NOT NULL," +
+                "  translation TEXT NOT NULL," +
+                "  provider TEXT," +
+                "  created_at INTEGER," +
+                "  PRIMARY KEY (src_text, dst_lang)" +
+                ");";
             using (var cmd = _conn.CreateCommand())
             {
                 cmd.CommandText = sql;
@@ -515,6 +524,48 @@ namespace WSEngine
         static long UnixMs()
         {
             return (long)(DateTime.UtcNow - _unixEpoch).TotalMilliseconds;
+        }
+
+        public string LookupTranslation(string srcText, string dstLang)
+        {
+            if (string.IsNullOrEmpty(srcText) || string.IsNullOrEmpty(dstLang)) return null;
+            try
+            {
+                using (var cmd = _conn.CreateCommand())
+                {
+                    cmd.CommandText = "SELECT translation FROM translations WHERE src_text=@t AND dst_lang=@d LIMIT 1";
+                    cmd.Parameters.AddWithValue("@t", srcText);
+                    cmd.Parameters.AddWithValue("@d", dstLang);
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        if (!r.Read()) return null;
+                        return r.IsDBNull(0) ? null : r.GetString(0);
+                    }
+                }
+            }
+            catch { return null; }
+        }
+
+        public void CacheTranslation(string srcText, string srcLang, string dstLang, string translation, string provider)
+        {
+            if (string.IsNullOrEmpty(srcText) || string.IsNullOrEmpty(dstLang) || string.IsNullOrEmpty(translation)) return;
+            try
+            {
+                using (var cmd = _conn.CreateCommand())
+                {
+                    cmd.CommandText =
+                        "INSERT OR REPLACE INTO translations(src_text, src_lang, dst_lang, translation, provider, created_at) " +
+                        "VALUES(@st, @sl, @dl, @tr, @pr, @ts)";
+                    cmd.Parameters.AddWithValue("@st", srcText);
+                    cmd.Parameters.AddWithValue("@sl", (object)srcLang ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@dl", dstLang);
+                    cmd.Parameters.AddWithValue("@tr", translation);
+                    cmd.Parameters.AddWithValue("@pr", (object)provider ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@ts", UnixMs());
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch { }
         }
 
         public void Dispose()

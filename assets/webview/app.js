@@ -867,17 +867,18 @@ document.getElementById('filter-input').addEventListener('input', function (e) {
 });
 
 // ---------- Tabs ----------
-function switchTab(name) {
-    document.querySelectorAll('.tab-btn').forEach(function (b) {
-        var on = b.dataset.tab === name;
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-selected', on);
+var tabButtons = document.querySelectorAll('.tab-btn');
+for (var t = 0; t < tabButtons.length; t++) {
+    tabButtons[t].addEventListener('click', function (e) {
+        var target = e.target.dataset.tab;
+        for (var i = 0; i < tabButtons.length; i++) tabButtons[i].classList.remove('active');
+        e.target.classList.add('active');
+        var panels = document.querySelectorAll('.tab-panel');
+        for (var j = 0; j < panels.length; j++) {
+            panels[j].classList.toggle('active', panels[j].id === target);
+        }
     });
-    document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
 }
-document.querySelectorAll('.tab-btn').forEach(function (b) {
-    b.addEventListener('click', function () { switchTab(b.dataset.tab); });
-});
 
 // ---------- Players roster ----------
 var lastRoster = [];
@@ -1449,6 +1450,530 @@ setInterval(tickClock, 30000);
         });
     }
 })();
+
+// ===== Tab switching =====
+var currentTab = 'luta';
+function switchTab(tabName) {
+    currentTab = tabName;
+    document.querySelectorAll('.tab-btn').forEach(function (btn) {
+        var active = btn.getAttribute('data-tab') === tabName;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    document.querySelectorAll('.tab-panel').forEach(function (panel) {
+        panel.classList.toggle('active', panel.id === 'tab-' + tabName);
+    });
+    if (tabName === 'chat') scrollChatToBottom(true);
+}
+
+// ===== Chat state =====
+var chatMessages = [];          // array of msg objects
+var hiddenChannelNames = {};    // channelName -> true means hidden
+var chatAutoScroll = true;      // false when user has scrolled up
+var MAX_CHAT_DOM = 500;
+
+// ===== Reply compose state =====
+var _replyLang = 'en';
+var _charLimit = 100;
+var _typeToGameTimer = null;
+var _composeTrTimeout = null;
+var _composeRequestId = 0;
+
+// Channel name -> badge css class
+var CHANNEL_CSS = { 'guild': 'guild', 'mercado': 'mercado', 'area': 'area', 'global': 'global', 'world': 'world', 'group': 'group', 'pm': 'pm' };
+
+function channelCss(channelName) {
+    if (channelName && channelName.indexOf('outro') === 0) return 'outro';
+    return CHANNEL_CSS[channelName] || '';
+}
+
+function buildChatLine(msg) {
+    var div = document.createElement('div');
+    div.className = 'chat-line' + (msg.lang !== 'pt' && msg.lang !== '?' ? ' lang-' + msg.lang : '');
+    div.id = 'cm-' + msg.id;
+    div.dataset.channel = String(msg.channel);
+    div.dataset.channelName = msg.channelName || '?';
+    div.dataset.lang = msg.lang || '?';
+    // Apply channel visibility
+    applyChatFilter(div);
+
+    var timeEl = document.createElement('span');
+    timeEl.className = 'chat-time';
+    timeEl.textContent = msg.ts || '';
+    div.appendChild(timeEl);
+
+    if (msg.channelName && msg.channelName !== '?') {
+        var chBadge = document.createElement('span');
+        chBadge.className = 'chat-channel-badge ' + channelCss(msg.channelName);
+        chBadge.textContent = msg.channelName;
+        div.appendChild(chBadge);
+    }
+
+    var sender = document.createElement('span');
+    sender.className = 'chat-sender';
+    sender.textContent = msg.sender || '';
+    div.appendChild(sender);
+
+    var sep = document.createElement('span');
+    sep.className = 'chat-sep';
+    sep.textContent = ':';
+    div.appendChild(sep);
+
+    if (msg.lang && msg.lang !== 'pt' && msg.lang !== '?') {
+        var langBadge = document.createElement('span');
+        langBadge.className = 'chat-lang-badge ' + msg.lang;
+        langBadge.textContent = msg.lang.toUpperCase();
+        div.appendChild(langBadge);
+    }
+
+    var textEl = document.createElement('span');
+    textEl.className = 'chat-text';
+    textEl.dataset.original = msg.text || '';
+    textEl.dataset.translation = '';
+    textEl.textContent = msg.text || '';
+    div.appendChild(textEl);
+
+    if (msg.lang && msg.lang !== 'pt' && msg.lang !== '?') {
+        var reBtn = document.createElement('button');
+        reBtn.className = 'chat-retranslate-btn';
+        reBtn.title = 'Retraduzir (ignora cache)';
+        reBtn.textContent = '↺';
+        reBtn.setAttribute('data-msg-id', msg.id);
+        reBtn.addEventListener('click', function () {
+            sendCmd('retranslate_msg', { id: parseInt(this.getAttribute('data-msg-id'), 10) });
+        });
+        div.appendChild(reBtn);
+    }
+
+    if (msg.status === 'pending') {
+        div.classList.add('pending');
+        textEl.title = 'Traduzindo...';
+    } else if (msg.status === 'manual_pending' && msg.lang !== 'pt') {
+        div.classList.add('manual_pending');
+        var trBtn = document.createElement('button');
+        trBtn.className = 'chat-translate-btn';
+        trBtn.title = 'Traduzir';
+        trBtn.textContent = '🌐';
+        (function (capturedId, capturedBtn, capturedDiv) {
+            capturedBtn.addEventListener('click', function (e) {
+                e.stopPropagation();
+                capturedDiv.classList.remove('manual_pending');
+                capturedDiv.classList.add('pending');
+                capturedBtn.remove();
+                sendCmd('translate_msg', { id: capturedId });
+            });
+        })(msg.id, trBtn, div);
+        div.appendChild(trBtn);
+    }
+
+    var provEl = document.createElement('span');
+    provEl.className = 'chat-provider-badge';
+    div.appendChild(provEl);
+
+    // Click to toggle original/translation
+    div.addEventListener('click', function () {
+        var el = div.querySelector('.chat-text');
+        if (!el || !el.dataset.translation) return;
+        var showing = el.dataset.showing === 'original';
+        el.textContent = showing ? (el.dataset.translation || el.dataset.original) : el.dataset.original;
+        el.dataset.showing = showing ? '' : 'original';
+    });
+
+    return div;
+}
+
+function applyChatFilter(div) {
+    var chName = div.dataset.channelName || '';
+    div.style.display = hiddenChannelNames[chName] ? 'none' : '';
+}
+
+function updateChatLineTr(id, translation, provider, status) {
+    var div = document.getElementById('cm-' + id);
+    if (!div) return;
+    var textEl = div.querySelector('.chat-text');
+    if (!textEl) return;
+    var provEl = div.querySelector('.chat-provider-badge');
+
+    // Update status classes
+    div.classList.remove('pending', 'translated', 'error', 'manual_pending');
+    var trBtn = div.querySelector('.chat-translate-btn');
+    if (trBtn) trBtn.remove();
+    if (status === 'translated') {
+        div.classList.add('translated');
+        textEl.dataset.translation = translation || '';
+        textEl.title = 'Original: ' + (textEl.dataset.original || '');
+        textEl.textContent = translation || textEl.dataset.original;
+        if (provEl) provEl.textContent = 'via ' + (provider || '');
+    } else if (status === 'error') {
+        div.classList.add('error');
+        textEl.title = 'Falha na tradução';
+        if (provEl) provEl.textContent = '⚠';
+    }
+}
+
+function appendChatMessage(msg) {
+    chatMessages.push(msg);
+    var list = document.getElementById('chat-list');
+    if (!list) return;
+    // Prune oldest if over MAX_CHAT_DOM
+    while (list.children.length >= MAX_CHAT_DOM) {
+        list.removeChild(list.firstChild);
+        chatMessages.shift();
+    }
+    var div = buildChatLine(msg);
+    list.appendChild(div);
+    if (chatAutoScroll) scrollChatToBottom(false);
+}
+
+function scrollChatToBottom(force) {
+    var list = document.getElementById('chat-list');
+    if (!list) return;
+    if (force || chatAutoScroll) {
+        list.scrollTop = list.scrollHeight;
+        hideChatScrollBtn();
+    }
+}
+
+function hideChatScrollBtn() {
+    var btn = document.getElementById('btn-scroll-down');
+    if (btn) btn.classList.add('hidden');
+}
+function showChatScrollBtn() {
+    var btn = document.getElementById('btn-scroll-down');
+    if (btn) btn.classList.remove('hidden');
+}
+
+// IPC handlers for chat
+function handleChatMsgs(msgs) {
+    if (!Array.isArray(msgs)) return;
+    for (var i = 0; i < msgs.length; i++) appendChatMessage(msgs[i]);
+}
+
+function handleChatTranslation(msg) {
+    // Find in chatMessages array and update
+    for (var i = chatMessages.length - 1; i >= 0; i--) {
+        if (chatMessages[i].id === msg.id) {
+            chatMessages[i].status = msg.status;
+            chatMessages[i].translation = msg.translation;
+            chatMessages[i].provider = msg.provider;
+            break;
+        }
+    }
+    updateChatLineTr(msg.id, msg.translation, msg.provider, msg.status);
+}
+
+// Wire up chat IPC — extend the existing message dispatcher
+// (we patch it by adding cases here using a wrapper)
+(function () {
+    if (!window.chrome || !window.chrome.webview) return;
+    // The original listener is already registered. We add a second listener
+    // for the new message types — WebView2 fires all listeners.
+    window.chrome.webview.addEventListener('message', function (e) {
+        var msg = e.data;
+        if (!msg || !msg.type) return;
+        if (msg.type === 'chat_msgs') handleChatMsgs(msg.msgs);
+        else if (msg.type === 'chat_tr') handleChatTranslation(msg);
+        else if (msg.type === 'clear_chat') {
+            var list = document.getElementById('chat-list');
+            if (list) list.innerHTML = '';
+            chatAutoScroll = true;
+        }
+        else if (msg.type === 'compose_tr') handleComposeTr(msg);
+        else if (msg.type === 'reply_config') {
+            if (msg.lang) { _replyLang = msg.lang; activateLangBtn(_replyLang); }
+            if (msg.charLimit) { _charLimit = msg.charLimit; updateCharCount(); }
+        }
+    });
+})();
+
+// Wire up chat UI on DOMContentLoaded
+document.addEventListener('DOMContentLoaded', function () {
+    // Tab buttons
+    document.querySelectorAll('.tab-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            switchTab(btn.getAttribute('data-tab'));
+        });
+    });
+
+    // Channel visibility toggles
+    var filterGroup = document.querySelector('.ch-filter-group');
+    if (filterGroup) {
+        filterGroup.addEventListener('click', function (ev) {
+            // "Mostrar todos" resets all hidden channels
+            var allBtn = ev.target.closest('.ch-vis-all-btn');
+            if (allBtn) {
+                hiddenChannelNames = {};
+                filterGroup.querySelectorAll('.ch-vis-btn.hiding').forEach(function (b) {
+                    b.classList.remove('hiding');
+                });
+                var list = document.getElementById('chat-list');
+                if (list) list.querySelectorAll('.chat-line').forEach(function (div) {
+                    div.style.display = '';
+                });
+                return;
+            }
+            // Individual channel toggle — click = hide, click again = show
+            var btn = ev.target.closest('.ch-vis-btn');
+            if (!btn) return;
+            var chName = btn.getAttribute('data-ch-name');
+            if (!chName) return;
+            var nowHiding = !btn.classList.contains('hiding');
+            btn.classList.toggle('hiding', nowHiding);
+            if (nowHiding) {
+                hiddenChannelNames[chName] = true;
+            } else {
+                delete hiddenChannelNames[chName];
+            }
+            var list = document.getElementById('chat-list');
+            if (!list) return;
+            list.querySelectorAll('.chat-line').forEach(function (div) {
+                applyChatFilter(div);
+            });
+        });
+    }
+
+    // Auto-scroll detection
+    var chatList = document.getElementById('chat-list');
+    if (chatList) {
+        chatList.addEventListener('scroll', function () {
+            var atBottom = chatList.scrollHeight - chatList.scrollTop - chatList.clientHeight < 60;
+            chatAutoScroll = atBottom;
+            if (atBottom) hideChatScrollBtn(); else showChatScrollBtn();
+        });
+    }
+
+    // Scroll-down button
+    var btnDown = document.getElementById('btn-scroll-down');
+    if (btnDown) {
+        btnDown.addEventListener('click', function () {
+            chatAutoScroll = true;
+            scrollChatToBottom(true);
+        });
+    }
+
+    // Clear chat button — 2-stage confirm (3s timeout)
+    var btnClearChat = document.getElementById('btn-clear-chat');
+    if (btnClearChat) {
+        var clearConfirmTimer = null;
+        btnClearChat.addEventListener('click', function () {
+            if (clearConfirmTimer) {
+                // Second click within 3s — execute
+                clearTimeout(clearConfirmTimer);
+                clearConfirmTimer = null;
+                btnClearChat.textContent = 'Limpar chat';
+                btnClearChat.classList.remove('confirming');
+                sendCmd('clear_chat');
+            } else {
+                // First click — ask for confirmation
+                btnClearChat.textContent = 'Confirmar?';
+                btnClearChat.classList.add('confirming');
+                clearConfirmTimer = setTimeout(function () {
+                    clearConfirmTimer = null;
+                    btnClearChat.textContent = 'Limpar chat';
+                    btnClearChat.classList.remove('confirming');
+                }, 3000);
+            }
+        });
+    }
+
+    initReplyArea();
+});
+
+// ===== Reply compose functions =====
+function initReplyArea() {
+    var ptTa = document.getElementById('reply-pt');
+    if (!ptTa) return;
+    var trTa = document.getElementById('reply-translated');
+
+    function autoResize(el) {
+        el.style.height = 'auto';
+        el.style.height = Math.min(el.scrollHeight, 76) + 'px';
+    }
+
+    ptTa.addEventListener('input', function () { autoResize(ptTa); });
+    if (trTa) {
+        trTa.addEventListener('input', function () {
+            autoResize(trTa);
+            updateCharCount();
+        });
+    }
+
+    ptTa.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey) {
+            e.preventDefault();
+            translateCompose();
+        } else if (e.key === 'Enter' && e.ctrlKey) {
+            e.preventDefault();
+            startTypeToGame();
+        }
+    });
+    if (trTa) {
+        trTa.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' && e.ctrlKey) {
+                e.preventDefault();
+                startTypeToGame();
+            }
+        });
+    }
+
+    var langBtns = document.querySelectorAll('.reply-lang-btn');
+    for (var i = 0; i < langBtns.length; i++) {
+        (function (btn) {
+            btn.addEventListener('click', function () {
+                _replyLang = btn.getAttribute('data-lang');
+                activateLangBtn(_replyLang);
+                sendCmd('chat_reply_lang_save', { lang: _replyLang });
+                translateCompose();
+            });
+        })(langBtns[i]);
+    }
+
+    var typeBtn = document.getElementById('btn-type-game');
+    if (typeBtn) typeBtn.addEventListener('click', function () { startTypeToGame(); });
+
+    document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && _typeToGameTimer) cancelTypeToGame();
+    });
+
+    activateLangBtn(_replyLang);
+}
+
+function activateLangBtn(lang) {
+    var btns = document.querySelectorAll('.reply-lang-btn');
+    for (var i = 0; i < btns.length; i++) {
+        btns[i].classList.toggle('selected', btns[i].getAttribute('data-lang') === lang);
+    }
+}
+
+function translateCompose() {
+    var ptTa = document.getElementById('reply-pt');
+    if (!ptTa) return;
+    var text = ptTa.value.trim();
+    if (!text) return;
+    var trTa = document.getElementById('reply-translated');
+    if (trTa) { trTa.value = '...'; trTa.style.height = 'auto'; }
+    var backDiv = document.getElementById('reply-backtranslate');
+    if (backDiv) { backDiv.textContent = ''; backDiv.classList.remove('visible'); }
+    updateCharCount();
+    updateTypeGameBtnState();
+    // 15-second safety timeout — prevents "..." from staying forever
+    if (_composeTrTimeout) clearTimeout(_composeTrTimeout);
+    _composeTrTimeout = setTimeout(function () {
+        _composeTrTimeout = null;
+        showComposeTrError('sem resposta em 15s (verifique wsengine.log)', true);
+    }, 15000);
+    _composeRequestId++;
+    sendCmd('translate_compose', { text: text, targetLang: _replyLang, requestId: _composeRequestId });
+}
+
+function handleComposeTr(msg) {
+    if (msg.requestId && msg.requestId !== _composeRequestId) return;
+    if (_composeTrTimeout) { clearTimeout(_composeTrTimeout); _composeTrTimeout = null; }
+    if (msg.status === 'error' || msg.error) {
+        showComposeTrError(msg.error || 'ambos os provedores falharam', true);
+        return;
+    }
+    var trTa = document.getElementById('reply-translated');
+    var backDiv = document.getElementById('reply-backtranslate');
+    var tr = msg.text || '';
+    var back = msg.back || '';
+    if (trTa) {
+        trTa.value = tr;
+        trTa.style.height = 'auto';
+        trTa.style.height = Math.min(trTa.scrollHeight, 76) + 'px';
+    }
+    if (backDiv) {
+        if (back && back !== tr) {
+            backDiv.textContent = '← ' + back;
+            backDiv.classList.add('visible');
+        } else {
+            backDiv.textContent = '';
+            backDiv.classList.remove('visible');
+        }
+    }
+    updateCharCount();
+    updateTypeGameBtnState();
+}
+
+function updateCharCount() {
+    var trTa = document.getElementById('reply-translated');
+    var el = document.getElementById('reply-char-count');
+    if (!el) return;
+    var len = trTa ? trTa.value.length : 0;
+    el.textContent = len + ' / ' + _charLimit;
+    el.classList.toggle('over', len > _charLimit);
+    updateTypeGameBtnState();
+}
+
+function showComposeTrError(reason, showRetry) {
+    var trTa = document.getElementById('reply-translated');
+    var backDiv = document.getElementById('reply-backtranslate');
+    if (trTa) {
+        trTa.value = '⚠ falha: ' + reason;
+        trTa.style.height = 'auto';
+        trTa.style.height = Math.min(trTa.scrollHeight, 76) + 'px';
+    }
+    if (backDiv) {
+        if (showRetry) {
+            backDiv.innerHTML = '<button class="reply-retry-btn" onclick="translateCompose()">&#x21ba; tentar de novo</button>';
+            backDiv.classList.add('visible');
+        } else {
+            backDiv.textContent = '';
+            backDiv.classList.remove('visible');
+        }
+    }
+    updateCharCount();
+    updateTypeGameBtnState();
+}
+
+function updateTypeGameBtnState() {
+    var trTa = document.getElementById('reply-translated');
+    var typeBtn = document.getElementById('btn-type-game');
+    if (!typeBtn || _typeToGameTimer) return;
+    var text = trTa ? trTa.value : '';
+    var blocked = !text.trim() || text === '...' || text.charAt(0) === '⚠';
+    typeBtn.disabled = blocked;
+    typeBtn.title = blocked ? 'Traduza primeiro' : 'Colocar no jogo (Ctrl+Enter)';
+}
+
+function startTypeToGame() {
+    if (_typeToGameTimer) return;
+    var trTa = document.getElementById('reply-translated');
+    var typeBtn = document.getElementById('btn-type-game');
+    if (!trTa || !typeBtn) return;
+    var text = trTa.value.trim();
+    if (!text) { setStatus('Nada para enviar.'); return; }
+    var secs = 3;
+    var capturedText = text;
+    typeBtn.classList.add('counting');
+    typeBtn.disabled = true;
+    function tick() {
+        if (secs <= 0) {
+            _typeToGameTimer = null;
+            typeBtn.classList.remove('counting');
+            typeBtn.disabled = false;
+            typeBtn.innerHTML = '&#9000; Colocar no jogo';
+            sendCmd('type_to_game', { text: capturedText });
+            return;
+        }
+        typeBtn.textContent = '⌨ Enviando em ' + secs + 's — Esc cancela';
+        secs--;
+        _typeToGameTimer = setTimeout(tick, 1000);
+    }
+    tick();
+}
+
+function cancelTypeToGame() {
+    if (!_typeToGameTimer) return;
+    clearTimeout(_typeToGameTimer);
+    _typeToGameTimer = null;
+    var typeBtn = document.getElementById('btn-type-game');
+    if (typeBtn) {
+        typeBtn.classList.remove('counting');
+        typeBtn.disabled = false;
+        typeBtn.innerHTML = '&#9000; Colocar no jogo';
+    }
+}
 
 // Signal ready
 sendCmd('ready');
