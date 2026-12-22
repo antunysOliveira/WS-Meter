@@ -42,16 +42,9 @@ namespace WSEngine
                 if (m.Tag == Tag) TryParseBody(m.Body, names);
                 if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    int pos = 0; int N;
-                    if (!ReadVarint(m.Body, ref pos, out N)) continue;
-                    if (N < 0 || pos + N + 4 != m.Body.Length) continue;
-                    uint expected = BitConverter.ToUInt32(m.Body, pos + N);
-                    if (expected > 10 * 1024 * 1024) continue;
-                    byte[] dec;
-                    try { dec = Lz4.DecompressBlock(m.Body, pos, N, (int)expected); } catch { continue; }
-                    var seg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-                    foreach (var sub in res.Messages)
+                    var box = m.Open492();
+                    if (box == null || !box.Exact) continue;
+                    foreach (var sub in box.Messages)
                         if (sub != null && sub.Tag == Tag && sub.Body != null) TryParseBody(sub.Body, names);
                 }
             }
@@ -78,18 +71,5 @@ namespace WSEngine
             names[id] = Encoding.ASCII.GetString(body, 1, nlen);
         }
 
-        static bool ReadVarint(byte[] b, ref int pos, out int val)
-        {
-            val = 0; int shift = 0;
-            for (int i = 0; i < 5; i++)
-            {
-                if (pos >= b.Length) return false;
-                byte x = b[pos++];
-                val |= (x & 0x7f) << shift;
-                if ((x & 0x80) == 0) return true;
-                shift += 7;
-            }
-            return false;
-        }
     }
 }

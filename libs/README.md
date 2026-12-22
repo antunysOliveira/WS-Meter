@@ -8,10 +8,6 @@ Third-party managed + native DLLs shipped alongside `WS-engine.exe`.
 - `Microsoft.Web.WebView2.WinForms.dll` — WinForms host control (MIT, same package)
 - `WebView2Loader.dll` — Native loader (x64). Must sit next to `.exe` at runtime.
 
-## Refreshing
-
-Run the commands in Task 1 of `docs/superpowers/plans/2026-09-20-webview2-ui-migration.md` with a new version.
-
 ## License
 
 MIT. Full text at <https://github.com/MicrosoftEdge/WebView2Feedback/blob/main/LICENSE>.

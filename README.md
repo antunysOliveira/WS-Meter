@@ -15,18 +15,19 @@
 
 ## O que faz
 
-**Aba LUTA** — meter de combate:
+**Aba Dano** — meter de combate:
 - Ranking de dano ao vivo com barra colorida pela classe.
-- Colunas: **Dano**, **Recebido**, **Cura total**, **DPS**, **Máx**.
-- Icones dos buffs de consumível ativos (poção, pergaminho, comida) ao lado do nome.
+- Colunas: **Dano**, **Recebido**, **Cura total**, **Mana gasta**, **Mana regenerada**, **DPS**, **Máx**.
+- Itens ativos (poção, card, comida), pet e buffs de cada um, com ícone. Passe o mouse pra ver nome e tempo.
 - Dano do pet vai automaticamente pra linha do dono.
-- Botão **Copiar top** — copia `1- centable 300k\n2- fulano 210k\n...` pra colar no chat.
+- Botões **Geral** e **Raid** — copiam o resumo da luta pra colar no chat.
 
-**Aba JOGADORES** — quem tá na sua área:
-- Cards no topo: total, jogadores, invocações (pets), mobs.
-- Lista agrupada por guilda com quantidade de membros.
-- Nome + ícone da classe pra cada um.
-- Buffs de consumível ativos por jogador — passe o mouse pra ver nome + tempo.
+**Aba Na área** — quem tá perto de você, lido do jogo na hora:
+- Nome, classe, nível, guilda, vida, itens, pet e buffs.
+- Quem morreu fica cinza, com o tempo no chão.
+- Filtro por guilda, só mortos e só a sua PT.
+
+**Configurações** (engrenagem no topo) — escolha quais buffs e colunas aparecem e o que entra no texto copiado.
 
 **Captura automática:**
 - Detecta o Warspear rodando e liga sozinho.
@@ -65,6 +66,9 @@ Nomes vêm de várias fontes (chat, placar de instância, memória do jogo). Se 
 
 **Buff aparece mas some depois.**
 Buff expira sozinho pelo tempo (poção/comida ~10min, pergaminho ~5min). Cliente só vê o buff **enquanto o jogador está na sua área** — se ele saiu, buff some.
+
+**Posso pausar e continuar depois?**
+Sim. O botão de pausa para a captura e guarda o dano, a cura e o tempo. Ao continuar, soma de onde parou. O que acontecer durante a pausa não é contado.
 
 **Números da luta anterior não zeraram.**
 Clica no botão **↻ (Nova luta)** — encerra a luta atual, começa nova, zera todos os números. Nomes/classes/pets ficam.

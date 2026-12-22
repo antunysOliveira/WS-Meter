@@ -453,7 +453,9 @@ body {
     position: relative;
     font-family: 'Segoe UI', sans-serif;
     padding: 0;
-    min-width: 220px;
+    /* Nome do jogo tem no máximo 10 letras: cabe ele e a etiqueta de morto. */
+    width: 230px;
+    max-width: 230px;
     overflow: hidden;
 }
 .dmg-bar {
@@ -474,6 +476,8 @@ body {
     align-items: center;
     gap: 10px;
     padding: 8px 10px;
+    box-sizing: border-box;
+    min-width: 230px;
     z-index: 1;
 }
 .name-text {
@@ -680,25 +684,6 @@ body {
 .player-row .p-buffs .buff-icon.buff-comida     { border-color: #d09a4a; }
 
 /* Small buff strip inside the Luta leaderboard name cell — discreet */
-.lb-buffs {
-    display: inline-flex;
-    gap: 2px;
-    margin-left: 8px;
-    align-items: center;
-}
-.lb-buff-icon {
-    width: 14px;
-    height: 14px;
-    border-radius: 3px;
-    border: 1px solid rgba(255,255,255,0.15);
-    box-shadow: 0 0 0 1px rgba(0,0,0,0.5);
-    background: #0f1015;
-    cursor: help;
-    opacity: 0.85;
-    transition: opacity 120ms ease, transform 120ms ease;
-}
-.lb-buff-icon:hover { opacity: 1; transform: scale(1.4); }
-
 .instant-tooltip {
     position: fixed;
     z-index: 9999;
@@ -732,3 +717,95 @@ body {
     .row-enter { animation: none !important; }
     * { transition-duration: 0.001ms !important; }
 }
+
+/* ===== Tab navigation ===== */
+.tab-nav {
+    display: flex;
+    gap: 0;
+    padding: 0 16px;
+    background: #0f1015;
+    border-bottom: 1px solid #22242c;
+    flex: 0 0 auto;
+}
+
+/* ===== Na área ===== */
+.tab-count { margin-left: 4px; font-size: 11px; color: #a0a3aa; font-variant-numeric: tabular-nums; }
+.nearby-empty { padding: 32px 16px; text-align: center; color: #a0a3aa; }
+.nearby-empty.hidden, .nearby-table.hidden { display: none; }
+.nearby-table td:first-child { width: 230px; }
+.nearby-name { display: inline-flex; align-items: center; gap: 8px; min-width: 210px; white-space: nowrap; }
+.nearby-guild { color: #a9c5ea; }
+.leaderboard .nearby-slot { width: 1%; padding-left: 0; padding-right: 0; text-align: center; white-space: nowrap; }
+.leaderboard td.nearby-effects, .leaderboard td.nearby-effects:last-child { padding-left: 6px; }
+.leaderboard th.nearby-slot + th { padding-left: 7px; }
+.nearby-icon {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 22px;
+    height: 22px;
+    margin: 0 1px;
+    border-radius: 4px;
+    border: 1px solid #3a3d47;
+    background: #0f1015;
+    object-fit: cover;
+    vertical-align: middle;
+}
+.nearby-icon.buff-poção      { border-color: #a76fd0; }
+.nearby-icon.buff-pergaminho { border-color: #6aa4ff; }
+.nearby-icon.buff-comida     { border-color: #d09a4a; }
+.nearby-icon.buff-castelo    { border-color: #ffd34d; box-shadow: 0 0 4px rgba(255, 211, 77, 0.65); }
+.nearby-pet { color: #8fd0a0; border-color: #4f8a60; padding: 2px; }
+.nearby-pet svg { display: block; width: 100%; height: 100%; }
+.nearby-none { background: transparent; border-style: dashed; opacity: 0.35; }
+#nearby-filter { width: 340px; }
+span.nearby-icon { position: relative; vertical-align: middle; }
+.nearby-icon > img { display: block; width: 100%; height: 100%; border-radius: 3px; }
+.nearby-pet:has(> img) { padding: 0; }
+.nearby-effects { width: 45%; min-width: 190px; line-height: 0; }
+.nearby-effects .nearby-icon { margin: 1px; }
+.nearby-count-badge {
+    position: absolute; right: -2px; bottom: -3px; padding: 0 2px; border-radius: 3px;
+    background: #000c; color: #fff; font: 700 9px/11px sans-serif; pointer-events: none;
+}
+.nearby-table .col-num { white-space: nowrap; }
+.nearby-me { padding: 1px 5px; border-radius: 3px; background: #24476f; color: #cfe3ff; font: 600 10px 'Segoe UI', sans-serif; }
+.settings-panel { max-width: 460px; }
+.settings-section { padding: 12px 0; }
+.settings-section + .settings-section { border-top: 1px solid #22242c; }
+.settings-section h3 { font-size: 14px; font-weight: 600; color: #e0e0e0; }
+.settings-section p { margin: 2px 0 8px; font-size: 12px; color: #a0a3aa; }
+.settings-section table { width: 100%; border-collapse: collapse; }
+.settings-section th { padding: 6px 0; font-size: 13px; font-weight: 400; text-align: left; }
+.settings-section thead th { width: 104px; color: #a0a3aa; font-size: 12px; text-align: center; }
+.settings-section td { text-align: center; }
+.settings-section input { width: 16px; height: 16px; vertical-align: middle; cursor: pointer; accent-color: #4a9eff; }
+.settings-section select {
+    width: 100px; padding: 4px 6px; border-radius: 6px; cursor: pointer;
+    background: #16181e; color: #e0e0e0; border: 1px solid #2a2d36; font: inherit; font-size: 12px;
+}
+.settings-section select:focus { outline: none; border-color: #4a9eff; }
+.settings-list label {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 44px 6px 0; font-size: 13px; cursor: pointer;
+}
+.guild-filter {
+    max-width: 200px; padding: 6px 10px; border-radius: 6px; cursor: pointer;
+    background: #16181e; color: #e0e0e0; border: 1px solid #2a2d36; font: inherit; font-size: 13px;
+}
+.guild-filter:focus { outline: none; border-color: #4a9eff; }
+.leaderboard th.col-mana-spent, .leaderboard td.col-mana-spent { color: #5fc3e8; }
+.leaderboard th.col-mana-regen, .leaderboard td.col-mana-regen { color: #9fb4f5; }
+#tab-luta .nearby-effects { min-width: 130px; }
+#tab-luta .leaderboard .col-num { padding-left: 4px; padding-right: 8px; }
+.dead-tag {
+    padding: 1px 6px; border-radius: 3px; background: #6b1f26; color: #ffd9dc; white-space: nowrap;
+    font: 600 11px 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums;
+}
+/* Morto: a linha inteira fica cinza; só a etiqueta mantém a cor. */
+.leaderboard tr.is-dead td { background: rgba(150, 153, 162, 0.10); color: #85888f; }
+tr.is-dead .name-text, tr.is-dead .nearby-name > span:nth-child(2) { color: #9a9da5; }
+tr.is-dead img, tr.is-dead .class-icon, tr.is-dead .dmg-bar, tr.is-dead .nearby-icon { filter: grayscale(1); }
+tr.is-dead .dmg-bar { opacity: 0.45; }
+.party-tag { padding: 1px 5px; border-radius: 3px; background: #1f5a3a; color: #c9f5da; font: 600 10px 'Segoe UI', sans-serif; }
+#btn-only-party.active { background: #1f5a3a; border-color: #3f9a68; color: #fff; }
+#btn-only-dead.active { background: #6b1f26; border-color: #a5404a; color: #fff; }

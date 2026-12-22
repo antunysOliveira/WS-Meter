@@ -21,6 +21,12 @@ namespace WSEngine
         {
             for (int i = 0; i < args.Length; i++)
             {
+                if (args[i] == "--area")
+                {
+                    AttachConsole(ATTACH_PARENT_PROCESS);
+                    GameData.Init(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data"));
+                    return AreaReader.RunCli();
+                }
                 if (args[i] == "--inventory")
                 {
                     AttachConsole(ATTACH_PARENT_PROCESS);
@@ -638,7 +644,7 @@ namespace WSEngine
         string logPath;
         readonly List<string> sessionFiles = new List<string>();
 
-        TextBox txtWs, txtFilter, txtLog;
+        TextBox txtWs, txtFilter;
         Button btnBrowse, btnSaveCfg, btnRefreshIf, btnStart, btnStop, btnOpenFolder, btnRefreshCaps, btnClearLog, btnDelSession;
         ComboBox cmbIf;
         Label lblStatus, lblStatusDot, lblPackets;
@@ -662,8 +668,10 @@ namespace WSEngine
         CheckBox chkAutoFollow;
         Timer liveTimer;
         List<TlvMessage> curFrames = new List<TlvMessage>();
-        List<ExtractedString> curStrings = new List<ExtractedString>();
         List<TcpSegment> curSegs = new List<TcpSegment>();
+        LiveStream _live;   // incremental reader of the pcap being captured
+        // Last name/class/guild written to SQLite per id: unchanged players are not rewritten.
+        readonly Dictionary<uint, string> _savedEntities = new Dictionary<uint, string>();
         Dictionary<uint, string> nameMap = new Dictionary<uint, string>();
         // Rastro da fonte que gravou o nome atual em nameMap (por id). Usado
         // pra aplicar precedência: memscan > tag207 > tag551 > tag554 > tag65
@@ -705,6 +713,7 @@ namespace WSEngine
         Dictionary<uint, uint> _accumAttackerMax = new Dictionary<uint, uint>();
         Dictionary<uint, long> _accumHealSrc = new Dictionary<uint, long>();
         Dictionary<uint, long> _accumHealTgt = new Dictionary<uint, long>();
+        Dictionary<uint, ManaTotal> _accumMana = new Dictionary<uint, ManaTotal>();
         Dictionary<uint, long> _accumHealEff = new Dictionary<uint, long>();
         Dictionary<uint, long> _accumReceived = new Dictionary<uint, long>();
         Dictionary<uint, Dictionary<string, long>> _accumAttackerByRank = new Dictionary<uint, Dictionary<string, long>>();
@@ -713,6 +722,13 @@ namespace WSEngine
         uint _accumMaxUnresolved = 0;
         double _accumFightSec = 0;
         int _rotationCount = 0;
+        // A fight outlives its dumpcap processes: pause, rotation, game restart and watchdog
+        // all swap the pcap, and only reset (StartNewBout) zeroes the counters.
+        bool _fightActive = false;
+        DateTime _captureEndedAt = DateTime.MinValue;   // set while no dumpcap runs; freezes the fight timer
+        // Summons seen in previous pcaps of this run. Their spawn is not sent again, so
+        // without this their damage would lose the owner after every resume.
+        SummonMapResult _pastSummons = new SummonMapResult();
         const long RotationThresholdBytes = 30L * 1024 * 1024;  // 30 MB ≈ 5-10 min raid tráfego
         DateTime _lastRotationAt = DateTime.MinValue;
         bool _rotatingCapture = false;
@@ -722,7 +738,6 @@ namespace WSEngine
         readonly string autoNamesPath;
         double resetAtTime = -1;  // events strictly before this time are excluded from live stats
         Database _db;
-        DateTime _lastDbStatsAt = DateTime.MinValue;
 
         // WebView2 UI host + IPC state.
         WebViewHost _webHost;
@@ -744,6 +759,8 @@ namespace WSEngine
             System.Console.WriteLine("[GameData] loaded " + GameData.MobCount + " mobs, " + GameData.ClassCount + " classes, " + GameData.SkillCount + " skills, " + GameData.UiStringCount + " ui strings");
             root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             capturesDir = Path.Combine(root, "captures");
+            GuildNames.Load(Path.Combine(root, "data", "guild-names.json"), Path.Combine(root, "ws-engine.guild-names.json"));
+
             configPath  = Path.Combine(root, "ws-engine.config.json");
             nicknamesPath = Path.Combine(root, "ws-engine.nicknames.json");
             autoNamesPath = Path.Combine(root, "ws-engine.known-players.json");
@@ -811,6 +828,11 @@ namespace WSEngine
                     _webHost.PushTimer((DateTime.UtcNow - fightBoutStart).TotalSeconds);
             };
             boutTimer.Start();
+
+            // Lista "Na área": lida do jogo, funciona com a captura parada.
+            var areaTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            areaTimer.Tick += (s, e) => AreaPoll();
+            areaTimer.Start();
 
             string detected = FindWireshark();
             if (detected != null)
@@ -1081,7 +1103,6 @@ namespace WSEngine
             txtWs = new TextBox(); hidden.Controls.Add(txtWs);
             cmbIf = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList }; hidden.Controls.Add(cmbIf);
             txtFilter = new TextBox { Text = "host " + _activeServerIp }; hidden.Controls.Add(txtFilter);
-            txtLog = new TextBox { Multiline = true }; hidden.Controls.Add(txtLog);
             lstCaps = new ListView(); hidden.Controls.Add(lstCaps);
             btnBrowse = new Button(); hidden.Controls.Add(btnBrowse);
             btnSaveCfg = new Button(); hidden.Controls.Add(btnSaveCfg);
@@ -1121,6 +1142,104 @@ namespace WSEngine
             // No-op — analysis file combo removed. Called by capture-stop path; safe to ignore.
         }
 
+        AreaSnapshot _area;          // quem está perto agora; null = leitura indisponível
+        string _areaError = "";      // último motivo logado, para não repetir a cada tick
+
+        readonly DeathClock _deaths = new DeathClock();
+        readonly PartyTracker _party = new PartyTracker();
+        readonly System.Diagnostics.Stopwatch _deathTime = System.Diagnostics.Stopwatch.StartNew();
+
+        void AreaPoll()
+        {
+            try
+            {
+                _area = AreaReader.Read();
+                if (_area != null) _deaths.Update(_area, _deathTime.Elapsed.TotalSeconds);
+                string err = _area == null ? (AreaReader.Error ?? "") : "";
+                if (err != _areaError)
+                {
+                    AppendLog(err == "" ? "[area] lendo a lista do jogo: " + _area.People.Count + " jogadores" : "[area] " + err);
+                    _areaError = err;
+                }
+                if (_area != null)
+                    foreach (var p in _area.People.Values)
+                    {
+                        if (p.Id >= DeathClock.UnknownId) continue;   // corpo de alguém que só tem nome
+                        // O jogo é a fonte mais atual: vale mais que nome/classe salvos antes.
+                        autoNameCache[p.Id] = p.Name;
+                        playerClassId[p.Id] = p.ClassId;
+                    }
+                if (_webHost != null && _webHost.IsReady) _webHost.PushNearby(NearbyJson(_area), err);
+                GuildNames.Save();
+            }
+            catch (Exception ex)
+            {
+                _area = null;
+                if (_areaError != ex.Message) { _areaError = ex.Message; AppendLog("[area] erro: " + ex.Message); }
+            }
+        }
+
+        string NearbyJson(AreaSnapshot snap)
+        {
+            var sb = new StringBuilder("[");
+            if (snap != null)
+                foreach (var p in snap.People.Values)
+                {
+                    string icon;
+                    bool atLeast;
+                    double dead = _deaths.Seconds(p.Id, _deathTime.Elapsed.TotalSeconds, out atLeast);
+                    if (!classIconMap.TryGetValue(p.ClassId, out icon)) icon = "";
+                    if (sb.Length > 1) sb.Append(',');
+                    sb.Append("{\"id\":\"0x").Append(p.Id.ToString("x8")).Append('"')
+                      .Append(",\"name\":\"").Append(JsonEsc(NameFor(p.Id))).Append('"')
+                      .Append(",\"guild\":\"").Append(JsonEsc(p.Guild)).Append('"')
+                      .Append(",\"me\":").Append(p.Id == snap.MeId ? "true" : "false")
+                      .Append(",\"party\":").Append(_party.Contains(p.Id) ? "true" : "false")
+                      .Append(",\"level\":").Append(p.Level)
+                      .Append(",\"classId\":").Append(p.ClassId)
+                      .Append(",\"classIconFile\":\"").Append(icon).Append('"')
+                      .Append(",\"deadSec\":").Append(dead.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+                      .Append(",\"deadAtLeast\":").Append(atLeast ? "true" : "false")
+                      .Append(",\"hp\":").Append(Math.Max(0, p.Hp)).Append(",\"hpMax\":").Append(p.HpMax)
+                      .Append(",\"buffs\":[");
+                    AppendAreaBuffs(sb, p);
+                    sb.Append("],\"effects\":[");
+                    bool first = true;
+                    foreach (var e in p.Effects)
+                    {
+                        int img; string label;
+                        if (!GameData.EffectInfo(e.EffectId, e.SkillId, out img, out label)) continue;   // efeito interno, sem imagem
+                        if (!first) sb.Append(',');
+                        first = false;
+                        sb.Append("{\"icon\":").Append(img).Append(",\"name\":\"").Append(JsonEsc(label)).Append('"')
+                          .Append(",\"type\":").Append(GameData.EffectType(e.EffectId))
+                          .Append(",\"stacks\":").Append(e.Stacks)
+                          .Append(",\"remainSec\":").Append(e.RemainSec.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)).Append('}');
+                    }
+                    sb.Append("],\"pets\":[");
+                    for (int i = 0; i < p.Pets.Count; i++)
+                        sb.Append(i > 0 ? "," : "").Append("{\"name\":\"").Append(JsonEsc(p.Pets[i]))
+                          .Append("\",\"icon\":").Append(GameData.PetIcon(p.Pets[i])).Append('}');
+                    sb.Append("]}");
+                }
+            return sb.Append(']').ToString();
+        }
+
+        static void AppendAreaBuffs(StringBuilder sb, AreaPerson p)
+        {
+            for (int i = 0; i < p.Items.Count; i++)
+            {
+                string name = GameData.BuffName(p.Items[i].ItemId);
+                if (i > 0) sb.Append(',');
+                sb.Append("{\"cat\":\"").Append(ClassifyConsumable(p.Items[i].ItemId, name)).Append('"')
+                  .Append(",\"icon\":").Append(GameData.ItemIcon(p.Items[i].ItemId))
+                  .Append(",\"castle\":").Append(GameData.IsCastleItem(p.Items[i].ItemId) ? "true" : "false")
+                  .Append(",\"name\":\"").Append(JsonEsc(name)).Append('"')
+                  .Append(",\"remainSec\":").Append(p.Items[i].RemainSec.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append('}');
+            }
+        }
+
         void LivePoll()
         {
             // Guard reentrancy: se Timer tick dispara enquanto poll anterior ainda roda,
@@ -1128,17 +1247,21 @@ namespace WSEngine
             // vários segundos consecutivos.
             if (_pollInProgress) return;
             _pollInProgress = true;
-            try { LivePollInner(); }
+            try { LivePollInner(false); }
             finally { _pollInProgress = false; }
         }
 
-        void LivePollInner()
+        // final: dumpcap already exited. Reads the finished pcap once more (hits since the
+        // last tick included) and moves its totals into _accum.
+        void LivePollInner(bool final)
         {
             string path = null;
-            if (proc != null && !proc.HasExited && !string.IsNullOrEmpty(pcapPath) && File.Exists(pcapPath))
+            if (final) path = pcapPath;
+            else if (proc != null && !proc.HasExited && !string.IsNullOrEmpty(pcapPath) && File.Exists(pcapPath))
                 path = pcapPath;
             if (path == null || !File.Exists(path))
             {
+                if (final) return;
                 if (_webHost != null && _webHost.IsReady)
                     _webHost.PushStatus("Parado — sem captura ativa");
                 return;
@@ -1146,18 +1269,19 @@ namespace WSEngine
 
             try
             {
-                string diag;
-                var segs = PcapngReader.ReadTcp(path, _activeServerIp, out diag);
-                if (segs.Count == 0)
+                if (_live == null || !_live.IsFor(path, _activeServerIp)) _live = new LiveStream(path, _activeServerIp);
+                _live.Update();
+                if (_live.Segs.Count == 0)
                 {
                     if (_webHost != null && _webHost.IsReady)
-                        _webHost.PushStatus("[ao vivo] " + diag);
+                        _webHost.PushStatus("[ao vivo] " + _live.Diag);
                     return;
                 }
-                double t0 = segs.Min(s => s.Time), t1 = segs.Max(s => s.Time);
-                curSegs = segs;
-                curFrames = TlvSplit.Parse(segs).Messages;
-                curStrings = Extractor.Strings(curFrames);
+                double t0 = _live.FirstTime, t1 = _live.LastTime;
+                curSegs = _live.Segs;
+                curFrames = _live.Messages;
+                _party.Update(curFrames, _area != null ? _area.MeId : 0);
+                GuildNames.Update(curFrames);
 
                 // Rebuild live entity table from tag=25 (spawn/despawn/roster).
                 // Replaces the old 60s-window heuristic. Classification (player /
@@ -1187,16 +1311,18 @@ namespace WSEngine
                 // 1. Pre-scan de event ids (damage/heal/spawn/area-enter) —
                 //    base do gating.
                 PurgeExpiredPending();
+                List<CombatEvent> allEvents = null;
+                List<HealEventLive> allHeals = null;
                 try
                 {
-                    var precombat = ExtractCombat(curFrames);
-                    foreach (var e in precombat) { NotifyEventId(e.Attacker); NotifyEventId(e.Target); }
+                    allEvents = ExtractCombat(curFrames);
+                    foreach (var e in allEvents) { NotifyEventId(e.Attacker); NotifyEventId(e.Target); }
                 }
                 catch { }
                 try
                 {
-                    var preheal = ExtractHeals(curFrames);
-                    foreach (var h in preheal) { NotifyEventId(h.SourceId); NotifyEventId(h.TargetId); }
+                    allHeals = ExtractHeals(curFrames);
+                    foreach (var h in allHeals) { NotifyEventId(h.SourceId); NotifyEventId(h.TargetId); }
                 }
                 catch { }
                 try
@@ -1309,20 +1435,18 @@ namespace WSEngine
                             int? cid = null;
                             int c; if (playerClassId.TryGetValue(kv.Key, out c)) cid = c;
                             string g = null; playerGuildMap.TryGetValue(kv.Key, out g);
+                            string sig = kv.Value + "|" + cid + "|" + g, saved;
+                            if (!final && _savedEntities.TryGetValue(kv.Key, out saved) && saved == sig) continue;
+                            _savedEntities[kv.Key] = sig;
                             upserts.Add(new EntityRecord { EntityId = kv.Key, Name = kv.Value, ClassId = cid, Guild = g, Fonte = "live" });
                         }
                         if (upserts.Count > 0) _db.UpsertEntitiesBatch(upserts);
                         _db.Flush();
-                        if ((DateTime.UtcNow - _lastDbStatsAt).TotalSeconds > 60)
-                        {
-                            _lastDbStatsAt = DateTime.UtcNow;
-                            System.Console.WriteLine("[DB] " + _db.StatsSummary());
-                        }
                     }
                     catch (Exception dbx) { AppendLog("[DB] LivePoll: " + dbx.Message); }
                 }
-                var allEvents = ExtractCombat(curFrames);
-                var allHeals  = ExtractHeals(curFrames);
+                if (allEvents == null) allEvents = ExtractCombat(curFrames);
+                if (allHeals == null) allHeals = ExtractHeals(curFrames);
 
                 // Refresh name/guild maps from memscan.
                 string memPath = Path.Combine(root, "ws-engine.mem-players.json");
@@ -1352,6 +1476,10 @@ namespace WSEngine
                         healByTgt[h.TargetId] = r + h.Amount;
                     }
                 }
+
+                Dictionary<uint, ManaTotal> mana;
+                try { mana = ManaDecoder.Build(curFrames, resetAtTime); }
+                catch { mana = new Dictionary<uint, ManaTotal>(); }
 
                 // Tag=554 scoreboard: authoritative fight roster + heal-received effective.
                 // When present, UI filters to these IDs and shows effective heal recv.
@@ -1542,12 +1670,20 @@ namespace WSEngine
                     int hitsCountMerged = curCount + aCount;
                     string guild;
                     playerGuildMap.TryGetValue(id, out guild);
+                    AreaPerson near = null;
+                    if (_area != null) _area.People.TryGetValue(id, out near);
+                    if (near != null) guild = near.Guild;
                     long receivedCur; perTargetReceivedLocal.TryGetValue(id, out receivedCur);
                     long receivedAcc; _accumReceived.TryGetValue(id, out receivedAcc);
                     long received = receivedCur + receivedAcc;
                     long healDoneCur; healBySrc.TryGetValue(id, out healDoneCur);
                     long healDoneAcc; _accumHealSrc.TryGetValue(id, out healDoneAcc);
                     long healDone = healDoneCur + healDoneAcc;
+                    ManaTotal manaCur, manaAcc;
+                    mana.TryGetValue(id, out manaCur);
+                    _accumMana.TryGetValue(id, out manaAcc);
+                    long manaSpent = (manaCur == null ? 0 : manaCur.Spent) + (manaAcc == null ? 0 : manaAcc.Spent);
+                    long manaRegen = (manaCur == null ? 0 : manaCur.Regen) + (manaAcc == null ? 0 : manaAcc.Regen);
                     long healRecvRawCur; healByTgt.TryGetValue(id, out healRecvRawCur);
                     long healRecvRawAcc; _accumHealTgt.TryGetValue(id, out healRecvRawAcc);
                     long healRecv = healRecvRawCur + healRecvRawAcc;
@@ -1608,6 +1744,8 @@ namespace WSEngine
                       .Append(",\"damageComum\":").Append(dmgComum)
                       .Append(",\"received\":").Append(received)
                       .Append(",\"healingDone\":").Append(healDone)
+                      .Append(",\"manaSpent\":").Append(manaSpent)
+                      .Append(",\"manaRegen\":").Append(manaRegen)
                       .Append(",\"healingRecv\":").Append(healRecv)
                       .Append(",\"healingRecvEffective\":").Append(healRecvEff ? "true" : "false")
                       .Append(",\"dps\":").Append(dps.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture))
@@ -1616,21 +1754,25 @@ namespace WSEngine
                       .Append(",\"classId\":").Append(classId)
                       .Append(",\"classIconFile\":\"").Append(classFile).Append('"')
                       .Append(",\"participant\":").Append(isParticipant ? "true" : "false")
+                      .Append(",\"party\":").Append(_party.Contains(id) ? "true" : "false")
                       .Append(",\"rosterActive\":").Append(hasRoster ? "true" : "false")
                       .Append(",\"unresolved\":false");
                     // Compact buffs strip for the Luta leaderboard.
                     sb.Append(",\"buffs\":[");
                     List<ConsumableBuff> lbuffs;
-                    if (buffMapAll.TryGetValue(id, out lbuffs))
+                    if (near != null) AppendAreaBuffs(sb, near);   // está perto: o jogo sabe o que está ativo
+                    else if (buffMapAll.TryGetValue(id, out lbuffs))
                     {
                         for (int bi2 = 0; bi2 < lbuffs.Count; bi2++)
                         {
                             var b2 = lbuffs[bi2];
-                            string bn = GameData.ConsumableName(b2.ItemId) ?? ("item " + b2.ItemId);
+                            string bn = GameData.BuffName(b2.ItemId);
                             string bc = ClassifyConsumable(b2.ItemId, bn);
                             double br = b2.ExpiryTime == double.MaxValue ? -1 : Math.Max(0, b2.ExpiryTime - nowSecForBuffs);
                             if (bi2 > 0) sb.Append(',');
                             sb.Append("{\"cat\":\"").Append(bc).Append('"')
+                              .Append(",\"icon\":").Append(GameData.ItemIcon(b2.ItemId))
+                              .Append(",\"castle\":").Append(GameData.IsCastleItem(b2.ItemId) ? "true" : "false")
                               .Append(",\"name\":\"").Append(JsonEsc(bn)).Append('"')
                               .Append(",\"remainSec\":").Append(br.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))
                               .Append('}');
@@ -1761,7 +1903,7 @@ namespace WSEngine
                                 for (int bi = 0; bi < buffs.Count; bi++)
                                 {
                                     var b = buffs[bi];
-                                    string itemName = GameData.ConsumableName(b.ItemId) ?? ("item " + b.ItemId);
+                                    string itemName = GameData.BuffName(b.ItemId);
                                     string cat = ClassifyConsumable(b.ItemId, itemName);
                                     double remainSec = b.ExpiryTime == double.MaxValue
                                         ? -1
@@ -1782,9 +1924,17 @@ namespace WSEngine
                         _webHost.PushArea(cntPlayers, cntPets, cntMobs, cntOther, cntPlayersRaw);
                     }
                 }
+                if (final)
+                {
+                    AbsorbIntoAccum(perAttacker, healBySrc, healByTgt, mana, perTargetReceivedLocal,
+                                    perAttackerByRank, healRecvEffective,
+                                    dmgUnresolved, hitsUnresolved, maxUnresolved, fightSec);
+                    _pastSummons = BuildSummons(curFrames);
+                    return;
+                }
                 // --- Rotation check ---
-                // Pcap passou threshold? Absorve agregados cur → _accum e rotaciona dumpcap
-                // (novo arquivo, cur zera, agregados persistem via _accum). Cooldown 30s
+                // Pcap passou threshold? Rotaciona dumpcap (novo arquivo). Os agregados vão
+                // pra _accum em FinalizeCapture, como em qualquer fim de captura. Cooldown 30s
                 // evita rotações consecutivas em caso de burst de tráfego anormal.
                 try
                 {
@@ -1794,9 +1944,6 @@ namespace WSEngine
                         && !_rotatingCapture
                         && !_userStoppedCapture)
                     {
-                        AbsorbIntoAccum(perAttacker, healBySrc, healByTgt, perTargetReceivedLocal,
-                                        perAttackerByRank, healRecvEffective,
-                                        dmgUnresolved, hitsUnresolved, maxUnresolved, fightSec);
                         RotateCapture(fsLen);
                     }
                 }
@@ -1814,6 +1961,7 @@ namespace WSEngine
             Dictionary<uint, List<int>> perAttacker,
             Dictionary<uint, long> healBySrc,
             Dictionary<uint, long> healByTgt,
+            Dictionary<uint, ManaTotal> mana,
             Dictionary<uint, long> received,
             Dictionary<uint, Dictionary<string, long>> perAttackerByRank,
             Dictionary<uint, long> healRecvEff,
@@ -1841,6 +1989,13 @@ namespace WSEngine
             {
                 long a; _accumHealTgt.TryGetValue(kv.Key, out a);
                 _accumHealTgt[kv.Key] = a + kv.Value;
+            }
+            foreach (var kv in mana)
+            {
+                ManaTotal a;
+                if (!_accumMana.TryGetValue(kv.Key, out a)) _accumMana[kv.Key] = a = new ManaTotal();
+                a.Spent += kv.Value.Spent;
+                a.Regen += kv.Value.Regen;
             }
             foreach (var kv in received)
             {
@@ -1879,7 +2034,7 @@ namespace WSEngine
             _rotatingCapture = true;
             _rotationCount++;
             _lastRotationAt = DateTime.UtcNow;
-            AppendLog(string.Format("[rotate] pcap atingiu {0}MB — absorvi agregados, rotacionando dumpcap (rot #{1})",
+            AppendLog(string.Format("[rotate] pcap atingiu {0}MB — rotacionando dumpcap (rot #{1})",
                 oldFileLen / (1024 * 1024), _rotationCount));
             try { StopCapture(); } catch { }
             // Pequeno delay via Timer pra dumpcap encerrar antes de reiniciar.
@@ -1956,6 +2111,11 @@ namespace WSEngine
             new System.Collections.Generic.Dictionary<uint, ResolveJob>();
         readonly object _resolveLock = new object();
         System.Threading.Thread _resolveWorker;
+        // Ids given up on, and until when. LivePoll asks for the same ids on every tick: with
+        // no pause, players missing from the client's memory kept a CPU core busy forever.
+        static readonly TimeSpan ResolveGiveUpFor = TimeSpan.FromMinutes(5);
+        readonly System.Collections.Generic.Dictionary<uint, DateTime> _resolveGaveUp =
+            new System.Collections.Generic.Dictionary<uint, DateTime>();
 
         // Metric bookkeeping: how long from first-event to class-appearance per bout.
         readonly System.Collections.Generic.Dictionary<uint, DateTime> _firstSeenInBout =
@@ -2088,6 +2248,12 @@ namespace WSEngine
             }
             lock (_resolveLock)
             {
+                DateTime until;
+                if (_resolveGaveUp.TryGetValue(id, out until))
+                {
+                    if (DateTime.UtcNow < until) return;
+                    _resolveGaveUp.Remove(id);
+                }
                 ResolveJob job;
                 if (_resolveJobs.TryGetValue(id, out job))
                 {
@@ -2166,11 +2332,9 @@ namespace WSEngine
                 TriggerFromFrame(m.Tag, m.Body);
                 if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    byte[] dec = TryDecompress492(m.Body);
-                    if (dec == null) continue;
-                    var seg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var inner = TlvSplit.Parse(new List<TcpSegment> { seg });
-                    foreach (var im in inner.Messages)
+                    var box = m.Open492();
+                    if (box == null) continue;
+                    foreach (var im in box.Messages)
                         if (im != null && im.Body != null) TriggerFromFrame(im.Tag, im.Body);
                 }
             }
@@ -2204,20 +2368,6 @@ namespace WSEngine
             }
         }
 
-        static byte[] TryDecompress492(byte[] body)
-        {
-            try
-            {
-                int pos = 0; int N;
-                if (!ReadVarint492(body, ref pos, out N)) return null;
-                if (N < 0 || pos + N + 4 > body.Length) return null;
-                uint expected = BitConverter.ToUInt32(body, pos + N);
-                if (expected > 10 * 1024 * 1024) return null;
-                return Lz4.DecompressBlock(body, pos, N, (int)expected);
-            }
-            catch { return null; }
-        }
-
         static bool ReadVarint492(byte[] buf, ref int pos, out int val)
         {
             val = 0; int shift = 0;
@@ -2235,102 +2385,90 @@ namespace WSEngine
         void EnsureResolveWorker()
         {
             if (_resolveWorker != null && _resolveWorker.IsAlive) return;
-            _resolveWorker = new System.Threading.Thread(ResolveWorkerLoop) { IsBackground = true, Name = "player-resolve" };
+            _resolveWorker = new System.Threading.Thread(ResolveWorkerLoop) { IsBackground = true, Name = "player-resolve", Priority = System.Threading.ThreadPriority.BelowNormal };
             _resolveWorker.Start();
         }
+
+        // One walk over the game's memory costs about a second of CPU no matter how many
+        // ids it looks for: gather everything due, walk once, then rest.
+        const int ResolveScanEveryMs = 5000;
 
         void ResolveWorkerLoop()
         {
             while (true)
             {
-                ResolveJob picked = null;
+                var due = new List<uint>();
                 lock (_resolveLock)
                 {
-                    // Pick highest-priority job whose NextTry has arrived.
                     DateTime now = DateTime.UtcNow;
-                    foreach (var kv in _resolveJobs)
-                    {
-                        if (kv.Value.NextTry > now) continue;
-                        if (picked == null || kv.Value.Priority > picked.Priority) picked = kv.Value;
-                    }
+                    foreach (var kv in _resolveJobs) if (kv.Value.NextTry <= now) due.Add(kv.Key);
                 }
-                if (picked == null) { System.Threading.Thread.Sleep(200); continue; }
+                if (due.Count == 0) { System.Threading.Thread.Sleep(200); continue; }
 
-                PlayerResolver.Resolved r = default(PlayerResolver.Resolved);
-                bool ok = false;
+                var found = new Dictionary<uint, PlayerResolver.Resolved>();
                 string errMsg = null;
                 DateTime t0 = DateTime.UtcNow;
-                try { r = PlayerResolver.LookupForced(picked.Id); ok = true; }
+                try { found = PlayerResolver.LookupMany(due); }
                 catch (Exception ex) { errMsg = ex.GetType().Name + ":" + ex.Message; }
                 long elapsedMs = (long)(DateTime.UtcNow - t0).TotalMilliseconds;
 
-                bool resolved = ok && r.ClassId > 0;
-                int attemptNum = picked.Attempts;   // snapshot before mutation below
-                int priority = picked.Priority;
-                if (ok)
+                if (found.Count > 0)
                 {
-                    try
-                    {
-                        var idCopy = picked.Id;
-                        var resCopy = r;
-                        BeginInvoke((Action)(() =>
-                        {
-                            if (resCopy.ClassId > 0)
-                            {
-                                int cur;
-                                if (!playerClassId.TryGetValue(idCopy, out cur) || cur <= 0)
-                                {
-                                    playerClassId[idCopy] = resCopy.ClassId;
-                                    // Persist to SQLite so next session inherits.
-                                    if (_db != null)
-                                    {
-                                        try
-                                        {
-                                            _db.UpsertEntitiesBatch(new [] { new EntityRecord {
-                                                EntityId = idCopy,
-                                                Name = resCopy.Name,
-                                                ClassId = resCopy.ClassId,
-                                                Fonte = "memscan-event",
-                                            }});
-                                        }
-                                        catch { }
-                                    }
-                                }
-                                RecordClassLatency(idCopy);
-                            }
-                            if (!string.IsNullOrEmpty(resCopy.Name) && !autoNameCache.ContainsKey(idCopy))
-                                autoNameCache[idCopy] = resCopy.Name;
-                        }));
-                    }
+                    try { BeginInvoke((Action)(() => ApplyResolved(found))); }
                     catch { }
                 }
 
-                // Persistent per-attempt log line. Written directly (bypasses UI thread)
-                // so ResolveWorkerLoop activity is measurable after the fact.
-                PersistLogLine(string.Format(
-                    "[resolve] id=0x{0:X8} prio={1} attempt={2}/{3} elapsed_ms={4} result={5}{6}",
-                    picked.Id, priority, attemptNum + 1, RetryDelaysMs.Length, elapsedMs,
-                    resolved ? ("ok name=" + (r.Name ?? "") + " class=" + r.ClassId)
-                             : (ok ? "miss" : "err:" + (errMsg ?? "?")),
-                    resolved ? "" : ""));
-
+                int resolved = 0, dropped = 0;
                 lock (_resolveLock)
                 {
-                    if (resolved) { _resolveJobs.Remove(picked.Id); }
-                    else
+                    DateTime now = DateTime.UtcNow;
+                    foreach (uint id in due)
                     {
-                        picked.Attempts++;
-                        if (picked.Attempts >= RetryDelaysMs.Length)
-                        {
-                            _resolveJobs.Remove(picked.Id);
-                            PersistLogLine(string.Format("[resolve] id=0x{0:X8} DROPPED after {1} attempts", picked.Id, picked.Attempts));
-                        }
-                        else
-                            picked.NextTry = DateTime.UtcNow.AddMilliseconds(RetryDelaysMs[picked.Attempts]);
+                        ResolveJob job;
+                        PlayerResolver.Resolved r;
+                        if (!_resolveJobs.TryGetValue(id, out job)) continue;
+                        if (found.TryGetValue(id, out r) && r.ClassId > 0) { _resolveJobs.Remove(id); resolved++; continue; }
+                        job.Attempts++;
+                        if (job.Attempts < RetryDelaysMs.Length) { job.NextTry = now.AddMilliseconds(RetryDelaysMs[job.Attempts]); continue; }
+                        _resolveJobs.Remove(id);
+                        _resolveGaveUp[id] = now + ResolveGiveUpFor;
+                        dropped++;
                     }
                 }
-                // Pace 100ms so back-to-back forced scans don't hammer the game.
-                System.Threading.Thread.Sleep(100);
+                // Written directly (bypasses UI thread) so the worker is measurable after the fact.
+                PersistLogLine(string.Format("[resolve] ids={0} nomes={1} classes={2} desistiu={3} elapsed_ms={4}{5}",
+                    due.Count, found.Count, resolved, dropped, elapsedMs, errMsg == null ? "" : " err:" + errMsg));
+                System.Threading.Thread.Sleep(ResolveScanEveryMs);
+            }
+        }
+
+        void ApplyResolved(Dictionary<uint, PlayerResolver.Resolved> found)
+        {
+            foreach (var kv in found)
+            {
+                uint id = kv.Key;
+                var r = kv.Value;
+                if (r.ClassId > 0)
+                {
+                    int cur;
+                    if (!playerClassId.TryGetValue(id, out cur) || cur <= 0)
+                    {
+                        playerClassId[id] = r.ClassId;
+                        // Persist to SQLite so next session inherits.
+                        if (_db != null)
+                        {
+                            try
+                            {
+                                _db.UpsertEntitiesBatch(new [] { new EntityRecord {
+                                    EntityId = id, Name = r.Name, ClassId = r.ClassId, Fonte = "memscan-event",
+                                }});
+                            }
+                            catch { }
+                        }
+                    }
+                    RecordClassLatency(id);
+                }
+                if (!string.IsNullOrEmpty(r.Name) && !autoNameCache.ContainsKey(id)) autoNameCache[id] = r.Name;
             }
         }
 
@@ -2475,19 +2613,26 @@ namespace WSEngine
             }
         }
 
+        // Files written by memscan, parsed again only when they change on disk.
+        class JsonPairs { public DateTime Stamp; public long Size; public List<KeyValuePair<uint, string>> Pairs; }
+        static readonly Dictionary<string, JsonPairs> _jsonCache = new Dictionary<string, JsonPairs>();
+
+        static List<KeyValuePair<uint, string>> ReadJsonPairs(string path, string valuePattern)
+        {
+            var info = new FileInfo(path);
+            JsonPairs c;
+            if (_jsonCache.TryGetValue(path, out c) && c.Stamp == info.LastWriteTimeUtc && c.Size == info.Length) return c.Pairs;
+            c = new JsonPairs { Stamp = info.LastWriteTimeUtc, Size = info.Length, Pairs = new List<KeyValuePair<uint, string>>() };
+            foreach (Match m in Regex.Matches(File.ReadAllText(path), "\"0x([0-9A-Fa-f]+)\"\\s*:\\s*" + valuePattern))
+                c.Pairs.Add(new KeyValuePair<uint, string>(Convert.ToUInt32(m.Groups[1].Value, 16), m.Groups[2].Value));
+            _jsonCache[path] = c;
+            return c.Pairs;
+        }
+
         static void LoadJsonNamesInto(string path, Dictionary<uint, string> target)
         {
             if (!File.Exists(path)) return;
-            try
-            {
-                string raw = File.ReadAllText(path);
-                var rx = new Regex("\"0x([0-9A-Fa-f]+)\"\\s*:\\s*\"([^\"]*)\"");
-                foreach (Match m in rx.Matches(raw))
-                {
-                    uint id = Convert.ToUInt32(m.Groups[1].Value, 16);
-                    target[id] = m.Groups[2].Value;
-                }
-            }
+            try { foreach (var kv in ReadJsonPairs(path, "\"([^\"]*)\"")) target[kv.Key] = kv.Value; }
             catch { }
         }
 
@@ -2499,15 +2644,11 @@ namespace WSEngine
             if (!File.Exists(path)) return;
             try
             {
-                string raw = File.ReadAllText(path);
-                var rx = new Regex("\"0x([0-9A-Fa-f]+)\"\\s*:\\s*(\\d+)");
-                foreach (Match m in rx.Matches(raw))
+                foreach (var kv in ReadJsonPairs(path, "(\\d+)"))
                 {
-                    uint id = Convert.ToUInt32(m.Groups[1].Value, 16);
-                    int cid = int.Parse(m.Groups[2].Value);
                     int existing;
-                    if (target.TryGetValue(id, out existing) && existing > 0) continue;
-                    target[id] = cid;
+                    if (target.TryGetValue(kv.Key, out existing) && existing > 0) continue;
+                    target[kv.Key] = int.Parse(kv.Value);
                 }
             }
             catch { }
@@ -2766,7 +2907,7 @@ namespace WSEngine
         //   1. SummonOwnerMap.Build (validated by SummonOwnerMap placar) → "pet"
         //   2. Any strong player-source hit (nameMap from tag=551/554/207 or
         //      chat, autoNameCache from memscan, playerClassId) → "player"
-        //   3. ID range heuristic (CLAUDE.md high-byte namespace) → "mob"
+        //   3. ID range heuristic (high-byte namespace) → "mob"
         //   4. Fallback → "other"
         // Ghidra reader from FUN_006685d0 for the entity-detail tag could replace
         // steps 3-4 with a direct entity_kind field — pending.
@@ -2784,7 +2925,6 @@ namespace WSEngine
                 case 0x09: case 0x0B: case 0x0C: case 0x10: case 0x57:
                     // 0x0B adicionado 2026-09-25 — pós update Warspear v13.4.4
                     // servidor migrou o namespace de mob de 0x05 para 0x0B.
-                    // Ver docs/PROTOCOL-NOTES.md.
                     return "mob";
                 case 0x00:
                     // User feedback (2026-09-22): mob count is right but player
@@ -2841,7 +2981,9 @@ namespace WSEngine
             // resetou. Idem pending. Não mexer aqui.
 
             ResetDamageCounter();
+            _fightActive = true;
             fightBoutStart = DateTime.UtcNow;
+            if (_captureEndedAt != DateTime.MinValue) _captureEndedAt = fightBoutStart;
             if (_webHost != null && _webHost.IsReady)
             {
                 _webHost.PushLeaderboard("[]");
@@ -2857,6 +2999,19 @@ namespace WSEngine
                 }
                 catch (Exception dbx) { AppendLog("[DB] StartBout: " + dbx.Message); }
             }
+        }
+
+        // New dumpcap for a fight that is still open: keeps the counters and discounts the
+        // time without capture from the timer. The DB gets a bout row per session.
+        void ContinueFight()
+        {
+            if (_captureEndedAt != DateTime.MinValue) fightBoutStart += DateTime.UtcNow - _captureEndedAt;
+            if (_db != null && _db.CurrentSessionId > 0 && _currentBoutId <= 0)
+            {
+                try { _currentBoutId = _db.StartBout(null); }
+                catch (Exception dbx) { AppendLog("[DB] StartBout: " + dbx.Message); }
+            }
+            AppendLog("Continuando a luta — contadores mantidos.");
         }
 
         void ResetDamageCounter()
@@ -2876,6 +3031,7 @@ namespace WSEngine
             _accumAttackerMax.Clear();
             _accumHealSrc.Clear();
             _accumHealTgt.Clear();
+            _accumMana.Clear();
             _accumHealEff.Clear();
             _accumReceived.Clear();
             _accumAttackerByRank.Clear();
@@ -3086,16 +3242,9 @@ namespace WSEngine
                 if (m.Tag == 65) TryExtractChatBody(m.Body, names);
                 if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    int pos = 0; int N;
-                    if (!ReadVarintStatic(m.Body, ref pos, out N)) continue;
-                    if (N < 0 || pos + N + 4 != m.Body.Length) continue;
-                    uint expected = BitConverter.ToUInt32(m.Body, pos + N);
-                    if (expected > 10 * 1024 * 1024) continue;
-                    byte[] dec;
-                    try { dec = Lz4.DecompressBlock(m.Body, pos, N, (int)expected); } catch { continue; }
-                    var seg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-                    foreach (var sub in res.Messages)
+                    var box = m.Open492();
+                    if (box == null || !box.Exact) continue;
+                    foreach (var sub in box.Messages)
                         if (sub != null && sub.Tag == 65 && sub.Body != null) TryExtractChatBody(sub.Body, names);
                 }
             }
@@ -3168,7 +3317,7 @@ namespace WSEngine
 
         // ExtractSummonOwners (Fase 8E byte-scan `1a 29 ... 01 00 90/20/f0`) removed 2026-09-21.
         // Replaced by SummonOwnerMap.Build — structural read of tag=26 body at offset +35
-        // (see docs/CLIENT-RE-R5.md and src/SummonOwnerMap.cs). Old scan ran on raw
+        // (see src/SummonOwnerMap.cs). Old scan ran on raw
         // compressed stream; new reader runs on LZ4-decompressed content and reads the
         // owner_id field per client reader FUN_00664d00.
 
@@ -3188,7 +3337,7 @@ namespace WSEngine
         {
             var events = new List<HealEventLive>();
             if (messages == null) return events;
-            SummonMapResult sm = SummonOwnerMap.BuildResult(messages);
+            SummonMapResult sm = BuildSummons(messages);
             Dictionary<uint, uint> summonOwner = sm.Owners;
             var decoder = new Tag99HealDecoder();
             decoder.OnHeal += h =>
@@ -3209,13 +3358,28 @@ namespace WSEngine
             return events;
         }
 
+        // Summons of these messages plus the ones from previous pcaps (current data wins).
+        SummonMapResult BuildSummons(List<TlvMessage> messages)
+        {
+            var r = SummonOwnerMap.BuildResult(messages);
+            foreach (var kv in _pastSummons.TidByEid)
+            {
+                if (r.TidByEid.ContainsKey(kv.Key)) continue;
+                r.TidByEid[kv.Key] = kv.Value;
+                r.AllSummonEids.Add(kv.Key);
+                uint owner;
+                if (_pastSummons.Owners.TryGetValue(kv.Key, out owner)) r.Owners[kv.Key] = owner;
+            }
+            return r;
+        }
+
         public List<CombatEvent> ExtractCombat(List<TlvMessage> messages)
         {
             var events = new List<CombatEvent>();
             if (messages == null) return events;
             // Pet → owner map from tag=26 spawn frames (in decompressed tag=492 content).
-            // Reader layout confirmed by static RE (docs/CLIENT-RE-R5.md, src/SummonOwnerMap.cs).
-            SummonMapResult sm = SummonOwnerMap.BuildResult(messages);
+            // Reader layout confirmed by static RE (src/SummonOwnerMap.cs).
+            SummonMapResult sm = BuildSummons(messages);
             Dictionary<uint, uint> summonOwner = sm.Owners;
             HashSet<uint> knownSummonEids = sm.AllSummonEids;
             Dictionary<uint, int> tidByEid = sm.TidByEid;
@@ -3311,6 +3475,7 @@ namespace WSEngine
                     {
                         if (_db != null) { try { _db.EndBout(_currentBoutId); } catch { } }
                         _currentBoutId = 0;
+                        _fightActive = false;
                         AppendLog("Bout ended.");
                     }
                     else
@@ -3345,7 +3510,7 @@ namespace WSEngine
                     _userStoppedCapture = true;
                     if (IsCapturing()) StopCapture();
                     _webHost.PushCapture("stopped");
-                    _webHost.PushStatus("Captura parada.");
+                    _webHost.PushStatus("Captura pausada — contadores mantidos.");
                     break;
                 case "start-capture":
                     AppendLog("[cmd] start-capture");
@@ -3843,6 +4008,10 @@ namespace WSEngine
         void StartCapture()
         {
             if (proc != null && !proc.HasExited) { AppendLog("Already running."); return; }
+            // Previous dumpcap died but its Exited callback is still queued (stop+start in
+            // the same UI tick, e.g. game restarted). Close it now, while pcapPath and the
+            // DB session still belong to it; the late callback is then ignored.
+            if (proc != null) FinalizeCapture();
             string wsDir = txtWs.Text;
             string dumpcap = Path.Combine(wsDir, "dumpcap.exe");
             if (!File.Exists(dumpcap))
@@ -3902,9 +4071,13 @@ namespace WSEngine
                 if (lblLiveHint != null) lblLiveHint.Text = "Gravando — dano ao vivo de " + Path.GetFileName(pcapPath);
                 if (liveTimer != null) liveTimer.Start();
                 if (_db != null) { try { _db.StartSession(pcapPath); } catch (Exception dbx) { AppendLog("[DB] StartSession: " + dbx.Message); } }
-                // Só inicia um bout se ainda não existe. Assim start/stop/start
-                // preserva os contadores acumulados (usuário só zera via ⟳ reset).
-                if (_currentBoutId <= 0) StartNewBout(null);
+                // The finished pcap is already in _accum: never count its frames again.
+                _live = null;
+                curSegs = new List<TcpSegment>();
+                curFrames = new List<TlvMessage>();
+                // start/stop/start preserva os contadores (usuário só zera via ⟳ reset).
+                if (_fightActive) ContinueFight(); else StartNewBout(null);
+                _captureEndedAt = DateTime.MinValue;
                 if (_webHost != null && _webHost.IsReady) _webHost.PushCapture("running");
             }
             catch (Exception ex)
@@ -3923,12 +4096,13 @@ namespace WSEngine
             {
                 BeginInvoke((Action)(() =>
                 {
+                    // dumpcap reports "Packets: N" several times per second: counter only, no log.
+                    var m = Regex.Match(line, @"Packets\s*:?\s*(\d+)");
+                    if (m.Success) { SetPacketCount("packets: " + m.Groups[1].Value); return; }
                     AppendLog(line);
                     try { File.AppendAllText(logPath, line + Environment.NewLine); } catch { }
-                    var m = Regex.Match(line, @"Packets\s*:?\s*(\d+)");
-                    if (!m.Success) m = Regex.Match(line, @"Packets captured:\s*(\d+)");
-                    if (m.Success)
-                        SetPacketCount("packets: " + m.Groups[1].Value);
+                    m = Regex.Match(line, @"Packets captured:\s*(\d+)");
+                    if (m.Success) SetPacketCount("packets: " + m.Groups[1].Value);
                 }));
             }
             catch { }
@@ -3941,89 +4115,104 @@ namespace WSEngine
             {
                 BeginInvoke((Action)(() =>
                 {
-                    int code = -1;
-                    try { code = proc.ExitCode; } catch { }
-                    AppendLog("dumpcap exited with code " + code);
-                    if (code == 0)
-                        SetStatus("Parado OK — salvo " + Path.GetFileName(pcapPath), Theme.Success);
-                    else
-                        SetStatus("Parado com ERRO (exit=" + code + "). Verifique a saída ao vivo.", Theme.Danger);
-                    SetRunning(false);
-                    RefreshCaptures();
-                    RefreshAnalysisFileList();
-                    // One final poll so the live card catches trailing packets, then stop
-                    try { LivePoll(); } catch { }
-                    if (liveTimer != null) liveTimer.Stop();
-                    if (_db != null)
-                    {
-                        try
-                        {
-                            long sid = _db.CurrentSessionId;
-                            if (sid > 0 && curFrames != null && curFrames.Count > 0)
-                            {
-                                var decoder = new TlvDamageDecoderV3();
-                                int inserted = 0;
-                                decoder.OnDamage += ev =>
-                                {
-                                    long ts = (long)(ev.Time * 1000.0);
-                                    string origem = ev.AttackerId != 0 && ev.TargetId != 0 ? "tag427" : "tag492";
-                                    _db.InsertDamage(ts, ev.AttackerId, ev.TargetId, ev.Amount, origem);
-                                    inserted++;
-                                };
-                                decoder.Feed(curFrames, DateTime.UtcNow, false);
-                                _db.Flush();
-                                AppendLog("[DB] damage_events inserted: " + inserted);
-                            }
-                            if (_currentBoutId > 0) { try { _db.EndBout(_currentBoutId); } catch { } _currentBoutId = 0; }
-                            _db.EndSession();
-                            AppendLog("[DB] " + _db.StatsSummary());
-                        }
-                        catch (Exception dbx) { AppendLog("[DB] EndSession: " + dbx.Message); }
-                    }
-                    try
-                    {
-                        if (curSegs != null && curSegs.Count > 0 && !string.IsNullOrEmpty(pcapPath))
-                        {
-                            string label = RawDump.Dump(Path.Combine(root, "dumps"), pcapPath, curSegs);
-                            AppendLog("Raw dump saved: dumps/" + label + ".{s2c,c2s}.bin (+ .notes.txt)");
-                        }
-                    }
-                    catch (Exception rex) { AppendLog("RawDump failed: " + rex.Message); }
-                    if (lblLiveHint != null) lblLiveHint.Text = "Parado. Totais finais exibidos.";
-                    try { proc.Dispose(); } catch { }
-                    proc = null;
-
-                    // Watchdog: if Warspear is still running and dumpcap died unexpectedly,
-                    // restart capture. Cap at 3 restarts inside 30s to avoid tight loops.
-                    // Skip entirely if the user manually stopped capture.
-                    if (_rotatingCapture)
-                    {
-                        AppendLog("[watchdog] dumpcap saiu durante rotação — restart é delegado ao RotateCapture.");
-                    }
-                    else if (_userStoppedCapture)
-                    {
-                        AppendLog("[watchdog] dumpcap saiu; captura ficou parada por escolha do usuário — sem religar.");
-                    }
-                    else if (_pm != null && _pm.IsRunning)
-                    {
-                        var now = DateTime.UtcNow;
-                        if ((now - _lastDumpcapExit).TotalSeconds < 30) _watchdogRestartCount++;
-                        else _watchdogRestartCount = 1;
-                        _lastDumpcapExit = now;
-                        if (_watchdogRestartCount <= 3)
-                        {
-                            AppendLog("[watchdog] restarting dumpcap (attempt " + _watchdogRestartCount + "/3).");
-                            StartCapture();
-                        }
-                        else
-                        {
-                            AppendLog("[watchdog] dumpcap crashed 3× in 30s — aborting auto-restart. Check interface / dumpcap log.");
-                            SetStatus("Watchdog abortado — dumpcap instável", Theme.Danger);
-                        }
-                    }
+                    // Exit of a capture already finalized by StartCapture. Handling it here
+                    // would drop the handle of the NEW dumpcap and start a second one
+                    // writing to the same file.
+                    if (!ReferenceEquals(sender, proc)) return;
+                    FinalizeCapture();
+                    RestartIfUnexpected();
                 }));
             }
             catch { }
+        }
+
+        // Runs once per dumpcap, on the UI thread, after the process exited.
+        void FinalizeCapture()
+        {
+            int code = -1;
+            try { code = proc.ExitCode; } catch { }
+            AppendLog("dumpcap exited with code " + code);
+            if (code == 0)
+                SetStatus("Parado OK — salvo " + Path.GetFileName(pcapPath), Theme.Success);
+            else
+                SetStatus("Parado com ERRO (exit=" + code + "). Verifique a saída ao vivo.", Theme.Danger);
+            SetRunning(false);
+            RefreshCaptures();
+            RefreshAnalysisFileList();
+            // Trailing packets + totals into _accum, so the next capture adds to them.
+            try { LivePollInner(true); } catch (Exception ex) { AppendLog("Final poll: " + ex.Message); }
+            _captureEndedAt = DateTime.UtcNow;
+            if (liveTimer != null) liveTimer.Stop();
+            if (_db != null)
+            {
+                try
+                {
+                    long sid = _db.CurrentSessionId;
+                    if (sid > 0 && curFrames != null && curFrames.Count > 0)
+                    {
+                        var decoder = new TlvDamageDecoderV3();
+                        int inserted = 0;
+                        decoder.OnDamage += ev =>
+                        {
+                            long ts = (long)(ev.Time * 1000.0);
+                            string origem = ev.AttackerId != 0 && ev.TargetId != 0 ? "tag427" : "tag492";
+                            _db.InsertDamage(ts, ev.AttackerId, ev.TargetId, ev.Amount, origem);
+                            inserted++;
+                        };
+                        decoder.Feed(curFrames, DateTime.UtcNow, false);
+                        _db.Flush();
+                        AppendLog("[DB] damage_events inserted: " + inserted);
+                    }
+                    if (_currentBoutId > 0) { try { _db.EndBout(_currentBoutId); } catch { } _currentBoutId = 0; }
+                    _db.EndSession();
+                    AppendLog("[DB] " + _db.StatsSummary());
+                }
+                catch (Exception dbx) { AppendLog("[DB] EndSession: " + dbx.Message); }
+            }
+            try
+            {
+                if (curSegs != null && curSegs.Count > 0 && !string.IsNullOrEmpty(pcapPath))
+                {
+                    string label = RawDump.Dump(Path.Combine(root, "dumps"), pcapPath, curSegs);
+                    AppendLog("Raw dump saved: dumps/" + label + ".{s2c,c2s}.bin (+ .notes.txt)");
+                }
+            }
+            catch (Exception rex) { AppendLog("RawDump failed: " + rex.Message); }
+            if (lblLiveHint != null) lblLiveHint.Text = "Parado. Totais finais exibidos.";
+            try { proc.Dispose(); } catch { }
+            proc = null;
+        }
+
+        void RestartIfUnexpected()
+        {
+            // Watchdog: if Warspear is still running and dumpcap died unexpectedly,
+            // restart capture. Cap at 3 restarts inside 30s to avoid tight loops.
+            // Skip entirely if the user manually stopped capture.
+            if (_rotatingCapture)
+            {
+                AppendLog("[watchdog] dumpcap saiu durante rotação — restart é delegado ao RotateCapture.");
+            }
+            else if (_userStoppedCapture)
+            {
+                AppendLog("[watchdog] dumpcap saiu; captura ficou parada por escolha do usuário — sem religar.");
+            }
+            else if (_pm != null && _pm.IsRunning)
+            {
+                var now = DateTime.UtcNow;
+                if ((now - _lastDumpcapExit).TotalSeconds < 30) _watchdogRestartCount++;
+                else _watchdogRestartCount = 1;
+                _lastDumpcapExit = now;
+                if (_watchdogRestartCount <= 3)
+                {
+                    AppendLog("[watchdog] restarting dumpcap (attempt " + _watchdogRestartCount + "/3).");
+                    StartCapture();
+                }
+                else
+                {
+                    AppendLog("[watchdog] dumpcap crashed 3× in 30s — aborting auto-restart. Check interface / dumpcap log.");
+                    SetStatus("Watchdog abortado — dumpcap instável", Theme.Danger);
+                }
+            }
         }
 
         void StopCapture()
@@ -4073,6 +4262,7 @@ namespace WSEngine
         void OnClosing(object sender, FormClosingEventArgs e)
         {
             try { CommunitySync.Stop(); } catch { }
+            AreaReader.Close();
             // Stop ProcessMonitor first so its OnGameStopped doesn't race with shutdown.
             if (_pm != null) { try { _pm.Stop(); _pm.Dispose(); } catch { } _pm = null; }
             // Always stop the capture cleanly on exit — no confirmation dialog.
@@ -4092,8 +4282,6 @@ namespace WSEngine
         void AppendLog(string msg)
         {
             string line = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + msg + Environment.NewLine;
-            if (txtLog.InvokeRequired) txtLog.BeginInvoke((Action)(() => { txtLog.AppendText(line); }));
-            else txtLog.AppendText(line);
             PersistLog(line);
         }
 

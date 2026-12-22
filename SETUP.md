@@ -96,8 +96,7 @@ jogadores que qualquer outro já cruzou.
 3. Reabrir. Novo GUID é gerado.
 
 **Modelo de trust:** qualquer usuário com a URL + anon-key do backend pode escrever
-qualquer entrada. Adequado pra guildas fechadas onde todos são conhecidos. Se aparecer
-troll poluindo dados, ver `docs/community-sync-troubleshoot.md` pra procedimento de reset.
+qualquer entrada. Adequado pra guildas fechadas onde todos são conhecidos.
 
 ---
 
@@ -139,6 +138,10 @@ troll poluindo dados, ver `docs/community-sync-troubleshoot.md` pra procedimento
 - Baixa e instala o Runtime: https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download
 - Escolhe **"Evergreen Standalone Installer"** compatível com seu Windows (x86 ou x64).
 - Reabre o WS-engine.
+
+### Captura parou depois de uma atualização do jogo
+
+- O jogo mudou alguma coisa que o programa lê. Baixa a versão mais nova em [Releases](https://github.com/antunysOliveira/WS-Meter/releases/latest).
 
 ### Números do meter parecem baixos comparados ao placar do jogo
 

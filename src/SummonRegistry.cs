@@ -1,7 +1,7 @@
 // SummonRegistry.cs
 //
 // Whitelist fechada de type_ids que são invocações exclusivas de jogador.
-// Origem: docs/PROTOCOL-NOTES.md + Tarefa 1 (levantamento manual pelo user).
+// Origem: levantamento manual.
 //
 // Regra: qualquer tid fora desta lista é mob normal. Não inferir classe
 // nem propriedade a partir de outros tids. O byte alto do entity_id NÃO

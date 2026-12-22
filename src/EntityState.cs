@@ -63,7 +63,7 @@
 //
 // Entity kind (player/mob/pet/NPC) is NOT yet in the tag=25 wire schema — see the
 // plan doc for reader dump via factory FUN_006685d0. Until then Classify() uses
-// the CLAUDE.md high-byte range heuristic.
+// the high-byte range heuristic.
 
 using System;
 using System.Collections.Generic;
@@ -119,13 +119,11 @@ namespace WSEngine
                     RefreshFromKnownTag(m.Tag, m.Body, t, live);
                 else if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    byte[] dec = TryDecompress492(m.Body);
-                    if (dec == null) continue;
-                    var innerSeg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var innerRes = TlvSplit.Parse(new List<TcpSegment> { innerSeg });
-                    for (int im = 0; im < innerRes.Messages.Count; im++)
+                    var box = m.Open492();
+                    if (box == null) continue;
+                    for (int im = 0; im < box.Messages.Count; im++)
                     {
-                        var inner = innerRes.Messages[im];
+                        var inner = box.Messages[im];
                         if (inner == null || inner.Body == null) continue;
                         if (inner.Tag == 25) HandleTag25(inner.Body, t, live);
                         else if (inner.Tag == 13) HandleTag13Leave(inner.Body, live);
@@ -238,7 +236,7 @@ namespace WSEngine
         }
 
 
-        // Temporary kind classifier: high-byte heuristic from CLAUDE.md. Will be
+        // Temporary kind classifier: high-byte heuristic. Will be
         // replaced by real entity_kind from the tag=25 / tag=26 reader once the
         // factory FUN_006685d0 dump lands.
         public static EntityKind Classify(uint id)
@@ -254,40 +252,9 @@ namespace WSEngine
                 case 0x09:
                 case 0x0C:
                 case 0x10:
-                case 0x57: return EntityKind.Mob;      // mob/boss/summon ranges observed in CLAUDE.md
+                case 0x57: return EntityKind.Mob;      // mob/boss/summon ranges observed in captures
                 default:   return EntityKind.Unknown;
             }
-        }
-
-        // LZ4 unwrap of a tag=492 body. Mirrors TlvDamageDecoderV3.ParseContainer.
-        static byte[] TryDecompress492(byte[] body)
-        {
-            try
-            {
-                int pos = 0;
-                int N;
-                if (!ReadVarint(body, ref pos, out N)) return null;
-                if (N < 0 || pos + N + 4 > body.Length) return null;
-                uint expected = BitConverter.ToUInt32(body, pos + N);
-                if (expected > 10 * 1024 * 1024) return null;
-                return Lz4.DecompressBlock(body, pos, N, (int)expected);
-            }
-            catch { return null; }
-        }
-
-        static bool ReadVarint(byte[] buf, ref int pos, out int val)
-        {
-            val = 0;
-            int shift = 0;
-            while (pos < buf.Length)
-            {
-                byte b = buf[pos++];
-                val |= (b & 0x7F) << shift;
-                if ((b & 0x80) == 0) return true;
-                shift += 7;
-                if (shift > 28) return false;
-            }
-            return false;
         }
     }
 }

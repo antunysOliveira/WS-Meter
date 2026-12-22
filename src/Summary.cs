@@ -209,7 +209,7 @@ namespace WSEngine
             if (map.TryGetValue(id, out nm) && !string.IsNullOrEmpty(nm)) return nm;
             // Label "(invocação)" só se o eid veio de um spawn com tid ∈
             // SummonRegistry. Não usar byte alto — quebra a cada mudança de
-            // namespace do servidor. Ver docs/PROTOCOL-NOTES.md.
+            // namespace do servidor.
             if (summonEids != null && summonEids.Contains(id)) return "(invocação)";
             uint hi = id >> 24;
             if (hi == 0x00) return "";

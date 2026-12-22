@@ -56,11 +56,9 @@ namespace WSEngine
                 if (m.Tag == Tag && m.Body.Length == BodyLen) Handle(m.Body, classMap);
                 else if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    byte[] dec = TryDecompress(m.Body);
-                    if (dec == null) continue;
-                    var seg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var inner = TlvSplit.Parse(new List<TcpSegment> { seg });
-                    foreach (var im in inner.Messages)
+                    var box = m.Open492();
+                    if (box == null) continue;
+                    foreach (var im in box.Messages)
                         if (im != null && im.Body != null && im.Tag == Tag && im.Body.Length == BodyLen)
                             Handle(im.Body, classMap);
                 }
@@ -74,34 +72,6 @@ namespace WSEngine
             byte cls = body[ClassOffset];
             if (cls < 1 || cls > 20) return;
             classMap[id] = cls;   // overwrite — protocol beats memscan/resolver
-        }
-
-        static byte[] TryDecompress(byte[] body)
-        {
-            try
-            {
-                int pos = 0; int N;
-                if (!ReadVarint(body, ref pos, out N)) return null;
-                if (N < 0 || pos + N + 4 > body.Length) return null;
-                uint expected = BitConverter.ToUInt32(body, pos + N);
-                if (expected > 10 * 1024 * 1024) return null;
-                return Lz4.DecompressBlock(body, pos, N, (int)expected);
-            }
-            catch { return null; }
-        }
-
-        static bool ReadVarint(byte[] b, ref int pos, out int val)
-        {
-            val = 0; int shift = 0;
-            while (pos < b.Length)
-            {
-                byte x = b[pos++];
-                val |= (x & 0x7F) << shift;
-                if ((x & 0x80) == 0) return true;
-                shift += 7;
-                if (shift > 28) return false;
-            }
-            return false;
         }
     }
 }

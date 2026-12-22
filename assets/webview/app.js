@@ -31,6 +31,7 @@ if (window.chrome && window.chrome.webview) {
             case 'capture':     setCaptureState(msg.state); break;
             case 'area':        setAreaCount(msg); break;
             case 'players':     renderPlayers(msg.roster); break;
+            case 'nearby':      renderNearby(msg.people, msg.error); break;
             case 'capture-list': renderCaptureList(msg.items); break;
             case 'toast':        showToast(msg.level, msg.text); break;
         }
@@ -276,11 +277,43 @@ var showMobs = false;
 try { showMobs = localStorage.getItem('ws:showMobs') === '1'; } catch (e) {}
 function isMobRowId(id) { return id === 'mobs' || id === 'unresolved'; }
 
+// ---------- Filtro por guilda (abas Dano e Na área, cada uma com o seu) ----------
+function guildFilter(id, onChange) {
+    var sel = document.getElementById(id), lastKey = '';
+    var ALL = '*', NONE = '';   // NONE: pessoa sem guilda, ou guilda ainda desconhecida
+    function norm(g) { return (g || '').trim(); }
+    function update(people) {
+        if (document.activeElement === sel) return;   // aberta: refazer a lista fecharia na cara de quem escolhe
+        var count = {};
+        people.forEach(function (p) { var g = norm(p.guild); count[g] = (count[g] || 0) + 1; });
+        var chosen = sel.value || (sel.options.length ? NONE : ALL);
+        if (chosen !== ALL && !count[chosen]) count[chosen] = 0;   // a escolhida saiu: continua valendo
+        var names = Object.keys(count).filter(function (g) { return g !== NONE; })
+            .sort(function (a, b) { return a.localeCompare(b); });
+        var list = [[ALL, 'Todas as guildas']].concat(names.map(function (g) { return [g, g + ' (' + count[g] + ')']; }));
+        if (NONE in count) list.push([NONE, 'Sem guilda (' + count[NONE] + ')']);
+        var key = JSON.stringify(list);
+        if (key === lastKey) return;
+        lastKey = key;
+        sel.innerHTML = '';
+        list.forEach(function (o) { sel.add(new Option(o[1], o[0], false, o[0] === chosen)); });
+    }
+    sel.addEventListener('change', function () { sel.blur(); onChange(); });
+    update([]);
+    return {
+        update: update,
+        matches: function (g) { return sel.value === ALL || norm(g) === sel.value; }
+    };
+}
+var lutaGuild = guildFilter('luta-guild', function () { renderLeaderboard(_lastLbRows); });
+
 // ---------- Row DOM factory ----------
 var NUM_COLS = [
     { key: 'damage',       cls: 'col-num col-damage sorted' },
     { key: 'received',     cls: 'col-num col-received' },
     { key: 'healingDone',  cls: 'col-num col-heal-done' },
+    { key: 'manaSpent',    cls: 'col-num col-mana-spent' },
+    { key: 'manaRegen',    cls: 'col-num col-mana-regen' },
     { key: 'dps',          cls: 'col-num col-dps' },
     { key: 'max',          cls: 'col-num col-max' }
 ];
@@ -304,11 +337,8 @@ function createRow() {
     tdName.appendChild(inner);
     tr.appendChild(tdName);
 
-    var buffStrip = document.createElement('span');
-    buffStrip.className = 'lb-buffs';
-    inner.appendChild(buffStrip);
-
-    var cells = { bar: bar, icon: icon, nameText: nameText, buffStrip: buffStrip };
+    var cells = { bar: bar, icon: icon, nameText: nameText };
+    for (var k = 0; k < NEARBY_SLOTS.length + 2; k++) tr.appendChild(document.createElement('td'));   // itens, pet, buffs
     for (var i = 0; i < NUM_COLS.length; i++) {
         var td = document.createElement('td');
         td.className = NUM_COLS[i].cls;
@@ -391,29 +421,12 @@ function updateRow(entry, r, maxDmg, isHealOnly) {
 
     // Name
     if (values.name !== r.name) {
-        cells.nameText.textContent = r.name;
+        cells.nameText.textContent = cells.nameText.title = r.name;
         values.name = r.name;
     }
 
-    // Buffs strip (small discreet icons next to the name)
-    var newBuffKey = JSON.stringify((r.buffs || []).map(function (b) { return b.cat + '|' + Math.floor(b.remainSec); }));
-    if (values.buffKey !== newBuffKey) {
-        cells.buffStrip.innerHTML = '';
-        if (Array.isArray(r.buffs)) {
-            for (var bi = 0; bi < r.buffs.length; bi++) {
-                var b = r.buffs[bi];
-                var im = document.createElement('img');
-                im.className = 'lb-buff-icon buff-' + (b.cat || 'outro');
-                im.src = buffIconPath(b.cat);
-                im.alt = b.cat || '';
-                im.dataset.name = b.name;
-                im.dataset.remain = b.remainSec < 0 ? 'permanente' : formatDurationShort(b.remainSec);
-                attachInstantTooltip(im);
-                cells.buffStrip.appendChild(im);
-            }
-        }
-        values.buffKey = newBuffKey;
-    }
+    entry.row = r;
+    updateRowIcons(entry);
 
     // Bar width (participants only; hidden on healers via CSS)
     var dmgDisplay = damageFor(r);
@@ -430,11 +443,15 @@ function updateRow(entry, r, maxDmg, isHealOnly) {
     animateNumber(cells.damage,      values.damage,      dmgDisplay,    fmtNumber);
     animateNumber(cells.received,    values.received,    r.received,    fmtNumber);
     animateNumber(cells.healingDone, values.healingDone, r.healingDone, fmtNumber);
+    animateNumber(cells.manaSpent,   values.manaSpent,   r.manaSpent,   fmtNumber);
+    animateNumber(cells.manaRegen,   values.manaRegen,   r.manaRegen,   fmtNumber);
     animateNumber(cells.dps,         values.dps,         r.dps,         fmtDps);
     animateNumber(cells.max,         values.max,         r.max,         fmtNumber);
     values.damage      = dmgDisplay;
     values.received    = r.received;
     values.healingDone = r.healingDone;
+    values.manaSpent   = r.manaSpent;
+    values.manaRegen   = r.manaRegen;
     values.dps         = r.dps;
     values.max         = r.max;
 }
@@ -489,7 +506,12 @@ function renderLeaderboard(rows) {
         participants.sort(function (a, b) { return damageFor(b) - damageFor(a); });
     }
     healOnly.sort(function (a, b) { return (b.healingDone || 0) - (a.healingDone || 0); });
-    lastParticipants = participants.slice();
+    lastParticipants = participants.slice();   // os botões de copiar usam todos, com ou sem filtro de guilda
+
+    lutaGuild.update(rows.filter(function (r) { return !isMobRowId(r.id); }));
+    var ofGuild = function (r) { return lutaGuild.matches(r.guild); };
+    participants = participants.filter(ofGuild);
+    healOnly = healOnly.filter(ofGuild);
 
     // Max damage for bar scaling (participants only) — usa valor filtrado
     var maxDmg = 0;
@@ -519,7 +541,7 @@ function renderLeaderboard(rows) {
         dividerRow = document.createElement('tr');
         dividerRow.className = 'section-divider';
         var dtd = document.createElement('td');
-        dtd.colSpan = 6;   // Nome + Dano + Recebido + Cura + DPS + Máx
+        dtd.colSpan = 6 + NUM_COLS.length;   // Nome + 4 de itens e pet + Buffs + números
         dtd.textContent = 'Fora da luta — só cura';
         dividerRow.appendChild(dtd);
     } else if (!needsDivider && dividerRow) {
@@ -617,7 +639,7 @@ function setCaptureState(state) {
         label.textContent = 'capturando';
         btnCap.innerHTML = ICON_PAUSE;
         btnCap.classList.remove('stopped');
-        btnCap.title = 'Parar captura — pets e classes podem ficar incompletos para quem entrar na área enquanto estiver parado.';
+        btnCap.title = 'Pausar captura — o dano fica guardado. Pets e classes podem ficar incompletos para quem entrar na área durante a pausa.';
         btnCap.dataset.mode = 'stop';
     } else {
         // 'stopped' OR 'idle' — anything not actively capturing shows the play button.
@@ -626,7 +648,7 @@ function setCaptureState(state) {
         label.textContent = 'parado';
         btnCap.innerHTML = ICON_START;
         btnCap.classList.add('stopped');
-        btnCap.title = 'Iniciar captura';
+        btnCap.title = 'Iniciar / continuar captura — soma ao dano atual. Para zerar, use o reset.';
         btnCap.dataset.mode = 'start';
     }
 }
@@ -660,185 +682,108 @@ function fmtDmgCompactPt(n) {
     if (n < 1000000) return (n / 1000).toFixed(1).replace(/\.0$/, '').replace('.', ',') + 'k';
     return (n / 1000000).toFixed(2).replace(/,?00$/, '').replace(/\.0$/, '').replace('.', ',') + 'M';
 }
-// mode: 'all' (dano geral) | 'raid' (dano só em boss raid)
+// Escolhas salvas: id -> true quer dizer escondido.
+function loadHidden(key, initial) {
+    try { return JSON.parse(localStorage.getItem(key)) || initial || {}; } catch (e) { return initial || {}; }
+}
+
+// Partes do texto copiado, na ordem em que saem. Quais entram em cada botão é escolhido nas Configurações.
+var COPY_PARTS = [
+    { key: 'top',      label: 'Ranking de dano' },
+    { key: 'classes',  label: 'Top 5 de dano por classe' },
+    { key: 'geral',    label: 'Dano geral (todos os alvos)', only: 'raid' },   // no Geral já é o ranking
+    { key: 'cura',     label: 'Cura por classe' },
+    { key: 'recebido', label: 'Dano recebido por classe' },
+    { key: 'resumo',   label: 'Resumo rápido' }
+];
+var COPY_MODES = [{ key: 'all', label: 'Geral' }, { key: 'raid', label: 'Raid' }];
+function copyPartsOf(mode) { return COPY_PARTS.filter(function (p) { return !p.only || p.only === mode; }); }
+
+// 'all:cura' -> true: a parte fica fora. De início o Geral é só o ranking e o Raid leva tudo.
+var hiddenCopy = loadHidden('ws:hiddenCopy', { 'all:classes': true, 'all:cura': true, 'all:recebido': true, 'all:resumo': true });
+
+// mode: 'all' (dano geral) | 'raid' (dano só em boss raid). wanted(parte) diz se ela entra.
+// Devolve '' quando não há dano desse tipo ou nenhuma parte foi escolhida.
+function buildCopyText(people, mode, wanted) {
+    var raid = mode === 'raid';
+    function damage(p) { return p.damage || 0; }
+    function healing(p) { return p.healingDone || 0; }
+    function received(p) { return p.received || 0; }
+    var main = raid ? function (p) { return p.damageRaid || 0; } : damage;
+
+    function ranking(value) {
+        return people.filter(function (p) { return value(p) > 0; }).sort(function (a, b) { return value(b) - value(a); });
+    }
+    function numbered(list, value) {
+        return list.map(function (p, i) { return (i + 1) + '- ' + p.name + ' ' + fmtDmgShort(value(p)); });
+    }
+    // Uma lista por classe; a classe com a maior soma vem primeiro.
+    function perClass(value, suffix, limit, format) {
+        var groups = {}, lines = [];
+        ranking(value).forEach(function (p) {
+            if (p.classId > 0) (groups[p.classId] = groups[p.classId] || []).push(p);
+        });
+        function sum(id) { return groups[id].reduce(function (s, p) { return s + value(p); }, 0); }
+        Object.keys(groups).sort(function (a, b) { return sum(b) - sum(a); }).forEach(function (id) {
+            lines.push('', (CLASS_NAMES[id] || ('Classe ' + id)) + suffix);
+            lines = lines.concat(format(groups[id].slice(0, limit)));
+        });
+        return lines;
+    }
+    function titled(title, lines) { return lines.length ? [title].concat(lines) : []; }
+
+    var build = {
+        top: function () {
+            return raid ? ['TOP DANO EM BOSS RAID', '', 'TOP 10 EM BOSS'].concat(numbered(ranking(main).slice(0, 10), main))
+                        : titled('TOP DANO GERAL', numbered(ranking(main), main));
+        },
+        classes: function () {
+            return titled('TOP 5 POR CLASSE (' + (raid ? 'dano em boss' : 'dano geral') + ')',
+                perClass(main, '', 5, function (list) { return numbered(list, main); }));
+        },
+        geral: function () { return titled('TOP DANO GERAL', numbered(ranking(damage), damage)); },
+        cura: function () {
+            return titled('💚 Cura por classe', perClass(healing, ':', Infinity, function (list) {
+                return list.map(function (p) {
+                    return '· ' + p.name + ' — DPS ' + fmtNumPt(p.dps || 0, 2) + ' | Cura ' + fmtNumPt(p.healingDone, 0);
+                });
+            }));
+        },
+        recebido: function () {
+            return titled('🛡️ Dano Recebido por classe', perClass(received, ':', Infinity, function (list) {
+                return list.map(function (p) { return '· ' + p.name + ' — ' + fmtNumPt(p.received, 0); });
+            }));
+        },
+        resumo: function () {
+            var d = ranking(damage)[0], h = ranking(healing)[0], r = ranking(received)[0], lines = [];
+            if (d) lines.push('🥇 Maior dano geral: ' + d.name + ': ' + fmtDmgCompactPt(d.damage));
+            if (h) lines.push('💚 Maior cura: ' + h.name);
+            if (r) lines.push('🛡️ Maior Masoquista: ' + r.name);
+            return titled('Resumo rápido:', lines);
+        }
+    };
+    if (!ranking(main).length) return '';
+    var out = [], last = '';
+    copyPartsOf(mode).forEach(function (part) {
+        var lines = wanted(part.key) ? build[part.key]() : [];
+        if (!lines.length) return;
+        if (last) out.push.apply(out, last === 'top' && part.key === 'classes' ? [''] : ['', '____', '']);
+        out = out.concat(lines);
+        last = part.key;
+    });
+    return out.join('\n');
+}
+
 function copyTopToClipboard(mode) {
-    mode = mode || 'all';
-    if (!lastParticipants || lastParticipants.length === 0) {
-        setStatus('Nada para copiar.');
+    var label = mode === 'raid' ? 'Raid' : 'Geral';
+    function wanted(part) { return !hiddenCopy[mode + ':' + part]; }
+    if (!copyPartsOf(mode).some(function (p) { return wanted(p.key); })) {
+        setStatus('Nada marcado para copiar no ' + label + '. Escolha nas Configurações.');
         return;
     }
-    var valueOf = function (r) {
-        return mode === 'raid' ? (r.damageRaid || 0) : (r.damage || 0);
-    };
-    var sorted = lastParticipants.slice().sort(function (a, b) { return valueOf(b) - valueOf(a); });
-    var text;
-    var copiedCount;
-    if (mode === 'raid') {
-        var ranked = [];
-        for (var i = 0; i < sorted.length; i++) {
-            var r = sorted[i];
-            var v = valueOf(r);
-            if (v <= 0) continue;
-            ranked.push(r);
-        }
-        if (ranked.length === 0) { setStatus('Nada para copiar (raid).'); return; }
-        var lines = [];
-        // ===== BLOCO 1: TOP DANO EM BOSS RAID =====
-        lines.push('TOP DANO EM BOSS RAID');
-        lines.push('');
-        lines.push('TOP 10 EM BOSS');
-        var top10 = ranked.slice(0, 10);
-        for (var j = 0; j < top10.length; j++) {
-            lines.push((j + 1) + '- ' + top10[j].name + ' ' + fmtDmgShort(valueOf(top10[j])));
-        }
-        // Agrupa por classe (dano em boss raid)
-        var byClass = {};
-        for (var k = 0; k < ranked.length; k++) {
-            var rr = ranked[k];
-            if (!rr.classId || rr.classId <= 0) continue;
-            var cid = rr.classId;
-            if (!byClass[cid]) byClass[cid] = [];
-            byClass[cid].push(rr);
-        }
-        var classIds = Object.keys(byClass).map(function (x) { return parseInt(x, 10); });
-        classIds.sort(function (a, b) {
-            var sa = 0, sb = 0;
-            for (var ii = 0; ii < byClass[a].length; ii++) sa += valueOf(byClass[a][ii]);
-            for (var jj = 0; jj < byClass[b].length; jj++) sb += valueOf(byClass[b][jj]);
-            return sb - sa;
-        });
-        lines.push('');
-        lines.push('TOP 5 POR CLASSE (dano em boss)');
-        for (var ci = 0; ci < classIds.length; ci++) {
-            var cId = classIds[ci];
-            var cname = CLASS_NAMES[cId] || ('Classe ' + cId);
-            var members = byClass[cId].slice(0, 5);
-            lines.push('');
-            lines.push(cname);
-            for (var mi = 0; mi < members.length; mi++) {
-                lines.push((mi + 1) + '- ' + members[mi].name + ' ' + fmtDmgShort(valueOf(members[mi])));
-            }
-        }
-
-        // ===== BLOCO 2: DANO GERAL (todos os alvos, não só boss) =====
-        var geralRanked = lastParticipants.slice()
-            .filter(function (p) { return (p.damage || 0) > 0; })
-            .sort(function (a, b) { return (b.damage || 0) - (a.damage || 0); });
-        if (geralRanked.length > 0) {
-            lines.push('');
-            lines.push('____');
-            lines.push('');
-            lines.push('TOP DANO GERAL');
-            for (var g = 0; g < geralRanked.length; g++) {
-                lines.push((g + 1) + '- ' + geralRanked[g].name + ' ' + fmtDmgShort(geralRanked[g].damage));
-            }
-        }
-
-        // ===== BLOCO 3: CURA POR CLASSE =====
-        // Agrupa jogadores com healingDone > 0 por classe. Mostra DPS + Cura.
-        var healByClass = {};
-        for (var h = 0; h < lastParticipants.length; h++) {
-            var pH = lastParticipants[h];
-            if (!pH.healingDone || pH.healingDone <= 0) continue;
-            if (!pH.classId || pH.classId <= 0) continue;
-            var hcid = pH.classId;
-            if (!healByClass[hcid]) healByClass[hcid] = [];
-            healByClass[hcid].push(pH);
-        }
-        var healClassIds = Object.keys(healByClass).map(function (x) { return parseInt(x, 10); });
-        healClassIds.sort(function (a, b) {
-            var sa = 0, sb = 0;
-            for (var ia = 0; ia < healByClass[a].length; ia++) sa += (healByClass[a][ia].healingDone || 0);
-            for (var ib = 0; ib < healByClass[b].length; ib++) sb += (healByClass[b][ib].healingDone || 0);
-            return sb - sa;
-        });
-        if (healClassIds.length > 0) {
-            lines.push('');
-            lines.push('____');
-            lines.push('');
-            lines.push('💚 Cura por classe');
-            for (var hci = 0; hci < healClassIds.length; hci++) {
-                var hcId = healClassIds[hci];
-                var hcname = CLASS_NAMES[hcId] || ('Classe ' + hcId);
-                var hmembers = healByClass[hcId].slice().sort(function (a, b) { return (b.healingDone || 0) - (a.healingDone || 0); });
-                lines.push('');
-                lines.push(hcname + ':');
-                for (var hmi = 0; hmi < hmembers.length; hmi++) {
-                    var hp = hmembers[hmi];
-                    lines.push('· ' + hp.name + ' — DPS ' + fmtNumPt(hp.dps || 0, 2) + ' | Cura ' + fmtNumPt(hp.healingDone, 0));
-                }
-            }
-        }
-
-        // ===== BLOCO 4: DANO RECEBIDO POR CLASSE =====
-        var recvByClass = {};
-        for (var rr2 = 0; rr2 < lastParticipants.length; rr2++) {
-            var pR = lastParticipants[rr2];
-            if (!pR.received || pR.received <= 0) continue;
-            if (!pR.classId || pR.classId <= 0) continue;
-            var rcid = pR.classId;
-            if (!recvByClass[rcid]) recvByClass[rcid] = [];
-            recvByClass[rcid].push(pR);
-        }
-        var recvClassIds = Object.keys(recvByClass).map(function (x) { return parseInt(x, 10); });
-        recvClassIds.sort(function (a, b) {
-            var sa = 0, sb = 0;
-            for (var ia2 = 0; ia2 < recvByClass[a].length; ia2++) sa += (recvByClass[a][ia2].received || 0);
-            for (var ib2 = 0; ib2 < recvByClass[b].length; ib2++) sb += (recvByClass[b][ib2].received || 0);
-            return sb - sa;
-        });
-        if (recvClassIds.length > 0) {
-            lines.push('');
-            lines.push('____');
-            lines.push('');
-            lines.push('🛡️ Dano Recebido por classe');
-            for (var rci = 0; rci < recvClassIds.length; rci++) {
-                var rcId = recvClassIds[rci];
-                var rcname = CLASS_NAMES[rcId] || ('Classe ' + rcId);
-                var rmembers = recvByClass[rcId].slice().sort(function (a, b) { return (b.received || 0) - (a.received || 0); });
-                lines.push('');
-                lines.push(rcname + ':');
-                for (var rmi = 0; rmi < rmembers.length; rmi++) {
-                    var rp = rmembers[rmi];
-                    lines.push('· ' + rp.name + ' — ' + fmtNumPt(rp.received, 0));
-                }
-            }
-        }
-
-        // ===== BLOCO 5: RESUMO RÁPIDO =====
-        var maiorDmg = null, maiorCura = null, maiorMaso = null;
-        for (var s2 = 0; s2 < lastParticipants.length; s2++) {
-            var ps = lastParticipants[s2];
-            if ((ps.damage || 0) > 0 && (!maiorDmg || ps.damage > maiorDmg.damage)) maiorDmg = ps;
-            if ((ps.healingDone || 0) > 0 && (!maiorCura || ps.healingDone > maiorCura.healingDone)) maiorCura = ps;
-            if ((ps.received || 0) > 0 && (!maiorMaso || ps.received > maiorMaso.received)) maiorMaso = ps;
-        }
-        if (maiorDmg || maiorCura || maiorMaso) {
-            lines.push('');
-            lines.push('____');
-            lines.push('');
-            lines.push('Resumo rápido:');
-            if (maiorDmg) lines.push('🥇 Maior dano geral: ' + maiorDmg.name + ': ' + fmtDmgCompactPt(maiorDmg.damage));
-            if (maiorCura) lines.push('💚 Maior cura: ' + maiorCura.name);
-            if (maiorMaso) lines.push('🛡️ Maior Masoquista: ' + maiorMaso.name);
-        }
-
-        text = lines.join('\n');
-        copiedCount = ranked.length;
-    } else {
-        var header = 'TOP DANO GERAL';
-        var parts = [];
-        for (var p = 0; p < sorted.length; p++) {
-            var rp = sorted[p];
-            var vp = valueOf(rp);
-            if (vp <= 0) continue;
-            parts.push((parts.length + 1) + '- ' + rp.name + ' ' + fmtDmgShort(vp));
-        }
-        if (parts.length === 0) { setStatus('Nada para copiar (all).'); return; }
-        text = header + '\n' + parts.join('\n');
-        copiedCount = parts.length;
-    }
-    var done = function () { setStatus('Top copiado — ' + mode + ' (' + copiedCount + ' jogadores).'); };
+    var text = buildCopyText(lastParticipants || [], mode, wanted);
+    if (!text) { setStatus('Nada para copiar (' + label + ').'); return; }
+    var done = function () { setStatus('Texto copiado (' + label + ').'); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
     } else {
@@ -859,8 +804,8 @@ function fallbackCopy(text) {
 
 // ---------- Buttons ----------
 // Buttons:
-//   btn-capture:     single toggle start/stop (▶/■). Default mode = 'start'.
-//   btn-reset:       restart capture (kill dumpcap + fresh pcap).
+//   btn-capture:     single toggle resume/pause (keeps the counters). Default mode = 'start'.
+//   btn-reset:       zeroes the counters; the capture keeps its current state.
 //   btn-copy-geral:  copia top do dano geral (todos os alvos).
 //   btn-copy-raid:   copia top do dano em boss raid (HP > 800k).
 document.getElementById('btn-reset').addEventListener('click', function () {
@@ -922,18 +867,17 @@ document.getElementById('filter-input').addEventListener('input', function (e) {
 });
 
 // ---------- Tabs ----------
-var tabButtons = document.querySelectorAll('.tab-btn');
-for (var t = 0; t < tabButtons.length; t++) {
-    tabButtons[t].addEventListener('click', function (e) {
-        var target = e.target.dataset.tab;
-        for (var i = 0; i < tabButtons.length; i++) tabButtons[i].classList.remove('active');
-        e.target.classList.add('active');
-        var panels = document.querySelectorAll('.tab-panel');
-        for (var j = 0; j < panels.length; j++) {
-            panels[j].classList.toggle('active', panels[j].id === target);
-        }
+function switchTab(name) {
+    document.querySelectorAll('.tab-btn').forEach(function (b) {
+        var on = b.dataset.tab === name;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on);
     });
+    document.querySelectorAll('.tab-panel').forEach(function (p) { p.classList.toggle('active', p.id === 'tab-' + name); });
 }
+document.querySelectorAll('.tab-btn').forEach(function (b) {
+    b.addEventListener('click', function () { switchTab(b.dataset.tab); });
+});
 
 // ---------- Players roster ----------
 var lastRoster = [];
@@ -1066,6 +1010,10 @@ function buildPlayerRow(p) {
 
     return row;
 }
+// Imagem do próprio item; sem ela, a da categoria.
+function itemIconPath(b) { return b.icon ? gameIconPath(b.icon) : buffIconPath(b.cat); }
+function gameIconPath(n) { return '../game-icons/' + n + '.png'; }
+
 function buffIconPath(cat) {
     switch (cat) {
         case 'poção':      return '../buff-icons/pocao.png';
@@ -1122,6 +1070,359 @@ if (pf) {
         renderPlayers(lastRoster);
     });
 }
+
+// ---------- Na área (lida do jogo) ----------
+var NEARBY_SLOTS = ['poção', 'pergaminho', 'comida'];   // "pergaminho" = card/carta/tábua
+var PAW = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 11c-3 0-6 3.2-6 6.2C6 19.300 7.400 20 9 20c1.200 0 2-.500 3-.500s1.800.500 3 .500c1.600 0 3-.700 3-2.800C18 14.200 15 11 12 11zM5 8.500c-1.200 0-2 1.200-2 2.600s.800 2.500 2 2.500 2-1.100 2-2.500-.800-2.600-2-2.600zm14 0c-1.200 0-2 1.200-2 2.600s.800 2.500 2 2.500 2-1.100 2-2.500-.800-2.600-2-2.600zM9 4C7.800 4 7 5.300 7 6.800S7.800 9.500 9 9.500s2-1.200 2-2.700S10.200 4 9 4zm6 0c-1.200 0-2 1.300-2 2.800s.800 2.700 2 2.700 2-1.200 2-2.700S16.200 4 15 4z"/></svg>';
+var nearbyRows = new Map();   // id -> { tr, key, icons }
+
+function buffSlot(cat) { return NEARBY_SLOTS.indexOf(cat) < 0 ? 'poção' : cat; }
+function remainText(sec) { return sec < 0 ? 'sem prazo' : formatDurationShort(sec); }
+
+// Quais buffs mostrar, separado para você e para os outros, como nas opções do jogo.
+// "types" são os números que o jogo dá a cada grupo (GameData.EffectType).
+var BUFF_GROUPS = [
+    { key: 'temporada',  types: [3],    label: 'Temporada de Atividades' },
+    { key: 'arena',      types: [1, 2], label: 'Arena' },
+    { key: 'eventos',    types: [4, 6, 7], label: 'Evento global' },
+    { key: 'castelo',    types: [5],    label: 'Castelo e guilda' },
+    { key: 'habilidade', types: [0],    label: 'Habilidades e talentos' }
+];
+var hiddenBuffs = loadHidden('ws:hiddenBuffs');       // 'eu:arena' -> true
+var hiddenColumns = loadHidden('ws:hiddenColumns');   // 'col-dps' -> true
+var lastNearby = null, nearbyById = {};
+
+function buffVisible(who, type) {
+    // Tipo que uma atualização do jogo criar continua aparecendo até entrar na lista.
+    return !BUFF_GROUPS.some(function (g) { return g.types.indexOf(type) >= 0 && hiddenBuffs[who + ':' + g.key]; });
+}
+
+// Colunas de números da aba Dano que podem ser escondidas. Só some da tela: a conta continua.
+var HIDEABLE_COLUMNS = [
+    { cls: 'col-received',   label: 'Recebido' },
+    { cls: 'col-heal-done',  label: 'Cura total' },
+    { cls: 'col-mana-spent', label: 'Mana gasta' },
+    { cls: 'col-mana-regen', label: 'Mana regenerada' },
+    { cls: 'col-dps',        label: 'DPS' },
+    { cls: 'col-max',        label: 'Hit máximo' }
+];
+
+// Tela de configurações: marcado aparece, desmarcado some. Vale na hora e fica salvo.
+// Para uma seção nova, some um settingsSection() ao HTML abaixo.
+(function wireSettings() {
+    var overlay = document.getElementById('settings-overlay'), body = document.getElementById('settings-body');
+    var opener = document.getElementById('btn-settings'), closer = document.getElementById('settings-close');
+    var sheet = document.head.appendChild(document.createElement('style'));
+    var stores = { buffs: hiddenBuffs, columns: hiddenColumns, copy: hiddenCopy };
+
+    function box(store, id, label) {
+        return '<input type="checkbox" data-store="' + store + '" data-id="' + id + '" aria-label="' + label + '">';
+    }
+    function settingsSection(title, hint, content) {
+        return '<section class="settings-section"><h3>' + title + '</h3><p>' + hint + '</p>' + content + '</section>';
+    }
+    body.innerHTML = settingsSection('Buffs nos personagens', 'Quais buffs aparecem nas abas Dano e Na área.',
+        '<table><thead><tr><td></td><th scope="col">Em você</th><th scope="col">Nos outros</th></tr></thead><tbody>'
+        + BUFF_GROUPS.map(function (g) {
+            return '<tr><th scope="row">' + g.label + '</th><td>' + box('buffs', 'eu:' + g.key, g.label + ' em você')
+                + '</td><td>' + box('buffs', 'outros:' + g.key, g.label + ' nos outros') + '</td></tr>';
+        }).join('') + '</tbody></table>')
+        + settingsSection('Dados de dano', 'Quais colunas aparecem na aba Dano. A conta continua mesmo com a coluna escondida.',
+        '<div class="settings-list">' + HIDEABLE_COLUMNS.map(function (c) {
+            return '<label>' + c.label + box('columns', c.cls, c.label) + '</label>';
+        }).join('') + '</div>')
+        + settingsSection('Texto copiado', 'O que entra no texto de cada botão de copiar.',
+        '<table><thead><tr><td></td>' + COPY_MODES.map(function (m) { return '<th scope="col">' + m.label + '</th>'; }).join('')
+        + '</tr></thead><tbody><tr><th scope="row">Modelo</th>' + COPY_MODES.map(function (m) {
+            return '<td><select data-mode="' + m.key + '" aria-label="Modelo do texto ' + m.label + '"><option value="simples">Simples</option>'
+                + '<option value="completo">Completo</option><option value="" hidden>Do seu jeito</option></select></td>';
+        }).join('') + '</tr>' + COPY_PARTS.map(function (p) {
+            return '<tr><th scope="row">' + p.label + '</th>' + COPY_MODES.map(function (m) {
+                return '<td>' + (p.only && p.only !== m.key ? '–' : box('copy', m.key + ':' + p.key, p.label + ' no ' + m.label)) + '</td>';
+            }).join('') + '</tr>';
+        }).join('') + '</tbody></table>');
+
+    // Modelo: simples leva só o ranking, completo leva tudo.
+    function inModel(model, part) { return model === 'completo' || part.key === 'top'; }
+    function currentModel(mode) {
+        return ['simples', 'completo'].filter(function (model) {
+            return copyPartsOf(mode).every(function (p) { return inModel(model, p) === !hiddenCopy[mode + ':' + p.key]; });
+        })[0] || '';
+    }
+
+    function apply() {
+        sheet.textContent = HIDEABLE_COLUMNS.filter(function (c) { return hiddenColumns[c.cls]; })
+            .map(function (c) { return '#tab-luta .' + c.cls + ' { display: none; }'; }).join('\n');
+        body.querySelectorAll('input').forEach(function (b) { b.checked = !stores[b.dataset.store][b.dataset.id]; });
+        body.querySelectorAll('select').forEach(function (s) { s.value = currentModel(s.dataset.mode); });
+    }
+    function changed() {
+        try {
+            localStorage.setItem('ws:hiddenBuffs', JSON.stringify(hiddenBuffs));
+            localStorage.setItem('ws:hiddenColumns', JSON.stringify(hiddenColumns));
+            localStorage.setItem('ws:hiddenCopy', JSON.stringify(hiddenCopy));
+        } catch (err) {}
+        apply();
+        if (lastNearby) renderNearby(lastNearby, '');
+    }
+    function show(open) {
+        if (open === !overlay.classList.contains('hidden')) return;
+        overlay.classList.toggle('hidden', !open);
+        (open ? closer : opener).focus();
+    }
+    opener.addEventListener('click', function () { show(true); });
+    closer.addEventListener('click', function () { show(false); });
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) show(false); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') show(false); });
+    document.getElementById('settings-show-all').addEventListener('click', function () {
+        [hiddenBuffs, hiddenColumns].forEach(function (s) { Object.keys(s).forEach(function (id) { delete s[id]; }); });   // o texto copiado não muda
+        changed();
+    });
+    body.addEventListener('change', function (e) {
+        function set(store, id, on) { if (on) delete store[id]; else store[id] = true; }
+        var d = e.target.dataset;
+        if (d.mode) copyPartsOf(d.mode).forEach(function (p) { set(hiddenCopy, d.mode + ':' + p.key, inModel(e.target.value, p)); });
+        else set(stores[d.store], d.id, e.target.checked);
+        changed();
+    });
+    apply();
+})();
+
+function renderNearby(people, error) {
+    people = Array.isArray(people) ? people : [];
+    var ok = !error;
+    document.getElementById('nearby-count').textContent = ok ? people.length : '';
+    document.getElementById('nearby-table').classList.toggle('hidden', !ok);
+    var empty = document.getElementById('nearby-empty');
+    empty.classList.toggle('hidden', ok);
+    if (!ok) empty.textContent = 'Lista indisponível: ' + error + '.';
+
+    lastNearby = ok ? people : null;
+    nearbyById = {};
+    if (ok) people.forEach(function (p) { nearbyById[p.id] = p; });
+    rowMap.forEach(function (entry) { if (entry.row) updateRowIcons(entry); });
+    people.sort(function (a, b) { return a.name.localeCompare(b.name); });
+    var body = document.getElementById('nearby-body');
+    var seen = {};
+    for (var i = 0; i < people.length; i++) {
+        var p = people[i];
+        seen[p.id] = true;
+        var effects = visibleEffects(p);
+        // Refaz a linha só quando algo além de vida e tempo mudou: recriar a cada
+        // leitura faria a dica sumir enquanto o mouse está em cima.
+        var key = JSON.stringify([p.name, p.guild, p.level, p.classId, p.me]) + iconKey(p, effects);
+        var row = nearbyRows.get(p.id);
+        if (!row || row.key !== key) {
+            var fresh = buildNearbyRow(p, effects);
+            fresh.key = key;
+            if (row) row.tr.remove();
+            row = fresh;
+            nearbyRows.set(p.id, row);
+        }
+        setDead(row.tr, row.name, p);
+        setParty(row.name, p.party);
+        row.dead = p.deadSec >= 0;
+        row.party = p.party;
+        row.hp.textContent = p.hpMax ? p.hp.toLocaleString('pt-BR') + ' / ' + p.hpMax.toLocaleString('pt-BR') : '–';
+        setRemain(row, p, effects);
+        if (body.children[i] !== row.tr) body.insertBefore(row.tr, body.children[i] || null);
+    }
+    nearbyRows.forEach(function (row, id) {
+        if (!seen[id]) { row.tr.remove(); nearbyRows.delete(id); }
+    });
+    nearbyGuild.update(people);
+    var dead = people.filter(function (p) { return p.deadSec >= 0; }).length;
+    document.getElementById('btn-only-dead').textContent = 'Só mortos (' + dead + ')';
+    var party = people.filter(function (p) { return p.party; }).length;
+    document.getElementById('btn-only-party').textContent = 'Só minha PT (' + party + ')';
+    filterNearby();
+}
+
+function buildNearbyRow(p, effects) {
+    var tr = document.createElement('tr');
+    var row = { tr: tr, icons: [], effects: [], hp: null };
+    var text = function (cls, value) {
+        var td = elem('td', cls);
+        td.textContent = value;
+        tr.appendChild(td);
+        return td;
+    };
+
+    var nameTd = text('', '');
+    var wrap = elem('span', 'nearby-name');
+    var icon = elem('span', 'class-icon');
+    if (p.classIconFile) {
+        var ci = document.createElement('img');
+        ci.src = '../class-icons/individual/' + p.classIconFile;
+        icon.appendChild(ci);
+        icon.title = CLASS_NAMES[p.classId] || '';
+        var c = classColor(p.classId);
+        if (c) icon.style.borderColor = c;
+    }
+    wrap.appendChild(icon);
+    var nm = elem('span', '');
+    nm.textContent = p.name;
+    wrap.appendChild(nm);
+    if (p.me) {
+        var tag = elem('span', 'nearby-me');
+        tag.textContent = 'você';
+        wrap.appendChild(tag);
+    }
+    nameTd.appendChild(wrap);
+    row.name = wrap;
+
+    text('col-num', p.level || '–');
+    text('nearby-guild', p.guild || '—');
+    row.hp = text('col-num', '');
+
+    var made = iconCells(p, effects);
+    made.cells.forEach(function (td) { tr.appendChild(td); });
+    row.icons = made.icons;
+    row.effects = made.effects;
+    row.guild = p.guild;
+    tr.dataset.search = [p.name, p.guild, CLASS_NAMES[p.classId] || '']
+        .concat(p.buffs.map(function (b) { return b.name; }), p.pets.map(function (a) { return a.name; }),
+            effects.map(function (e) { return e.name; })).join(' ').toLowerCase();
+    return row;
+}
+
+// Células de poção, card, comida, pet e buffs, iguais nas abas Dano e Na área.
+function iconCells(p, effects) {
+    var out = { cells: [], icons: [], effects: [] }, slots = {};
+    var cell = function (cls) { var td = elem('td', cls); out.cells.push(td); return td; };
+    NEARBY_SLOTS.forEach(function (cat) { slots[cat] = cell('nearby-slot'); });
+    p.buffs.forEach(function (b) {
+        var im = elem('img', 'nearby-icon buff-' + (b.castle ? 'castelo' : b.cat));
+        im.src = itemIconPath(b);
+        im.alt = b.name;
+        im.dataset.name = b.name;
+        attachInstantTooltip(im);
+        slots[buffSlot(b.cat)].appendChild(im);
+        out.icons.push(im);
+    });
+    var pet = cell('nearby-slot'), petCount = {};
+    p.pets.forEach(function (a) { petCount[a.name] = (petCount[a.name] || 0) + 1; });
+    p.pets.forEach(function (a) {
+        if (!petCount[a.name]) return;   // repetido: já entrou com a quantidade
+        var box = countedIcon(a.icon, a.name, petCount[a.name], 'nearby-pet');
+        box.dataset.remain = petCount[a.name] > 1 ? petCount[a.name] + ' pets' : 'pet';
+        pet.appendChild(box);
+        petCount[a.name] = 0;
+    });
+    // Lugar vazio continua marcado, para os ícones ficarem sempre na mesma coluna.
+    out.cells.forEach(function (td) {
+        if (!td.firstChild) td.appendChild(elem('span', 'nearby-icon nearby-none'));
+    });
+    var fx = cell('nearby-effects');
+    effects.forEach(function (e) {
+        var box = countedIcon(e.icon, e.name, e.stacks, '');
+        fx.appendChild(box);
+        out.effects.push(box);
+    });
+    return out;
+}
+
+function visibleEffects(p) {
+    return p.effects.filter(function (e) { return buffVisible(p.me ? 'eu' : 'outros', e.type); });
+}
+
+// Muda quando algum ícone muda; o tempo restante fica de fora para não refazer tudo a cada leitura.
+function iconKey(p, effects) {
+    return JSON.stringify([p.pets, p.buffs.map(function (b) { return b.cat + b.icon + b.name; }),
+        effects.map(function (e) { return e.icon + e.name + e.stacks; })]);
+}
+
+function setRemain(made, p, effects) {
+    made.icons.forEach(function (im, k) { im.dataset.remain = remainText(p.buffs[k].remainSec); });
+    made.effects.forEach(function (box, k) { box.dataset.remain = remainText(effects[k].remainSec); });
+}
+
+// Etiqueta "PT" de quem está no seu grupo. O jogo só informa o seu, não o dos outros.
+function setParty(nameBox, inParty) {
+    var tag = nameBox.querySelector('.party-tag');
+    if (!inParty) { if (tag) tag.remove(); return; }
+    if (tag) return;
+    tag = elem('span', 'party-tag');
+    tag.textContent = 'PT';
+    tag.title = 'No seu grupo';
+    nameBox.insertBefore(tag, nameBox.querySelector('.dead-tag'));
+}
+
+// Etiqueta "morto 0:23" ao lado do nome. O relógio anda sozinho entre uma leitura e outra.
+function setDead(tr, nameBox, p) {
+    var dead = !!p && p.deadSec >= 0, tag = nameBox.querySelector('.dead-tag');
+    tr.classList.toggle('is-dead', dead);
+    if (!dead) { if (tag) tag.remove(); return; }
+    if (!tag) {
+        tag = elem('span', 'dead-tag');
+        nameBox.appendChild(tag);
+    }
+    // Guarda o instante da morte; só corrige se a diferença for real, senão o contador treme.
+    var since = Date.now() - p.deadSec * 1000;
+    if (!tag._since || Math.abs(tag._since - since) > 700) tag._since = since;
+    tag._atLeast = p.deadAtLeast;
+    tag.title = p.deadAtLeast ? 'Já estava no chão quando apareceu: o tempo real é maior' : 'Tempo no chão';
+    tickDead(tag);
+}
+function tickDead(tag) {
+    var s = Math.max(0, Math.floor((Date.now() - tag._since) / 1000));
+    tag.textContent = 'morto ' + (tag._atLeast ? '+' : '') + Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2);
+}
+setInterval(function () { document.querySelectorAll('.dead-tag').forEach(tickDead); }, 1000);
+
+// Aba Dano: quem está perto usa a lista da área; longe, só os itens vistos na captura.
+function updateRowIcons(entry) {
+    var r = entry.row, p = nearbyById[r.id] || { me: false, buffs: r.buffs || [], pets: [], effects: [] };
+    var effects = visibleEffects(p), key = iconKey(p, effects);
+    if (entry.iconKey !== key) {
+        var made = iconCells(p, effects);
+        made.cells.forEach(function (td, k) { entry.tr.replaceChild(td, entry.tr.children[k + 1]); });
+        entry.made = made;
+        entry.iconKey = key;
+    }
+    setRemain(entry.made, p, effects);
+    setDead(entry.tr, entry.cells.nameText.parentNode, nearbyById[r.id]);
+    setParty(entry.cells.nameText.parentNode, r.party);
+}
+
+// Ícone do jogo com a quantidade no canto. Sem imagem, vira a patinha (só acontece com pet).
+function countedIcon(icon, name, count, cls) {
+    var box = elem('span', 'nearby-icon ' + cls);
+    if (icon) {
+        var im = document.createElement('img');
+        im.src = gameIconPath(icon);
+        im.alt = name;
+        box.appendChild(im);
+    } else box.innerHTML = PAW;
+    if (count > 1) {
+        var n = elem('span', 'nearby-count-badge');
+        n.textContent = count;
+        box.appendChild(n);
+    }
+    box.dataset.name = name;
+    attachInstantTooltip(box);
+    return box;
+}
+
+function filterNearby() {
+    var q = document.getElementById('nearby-filter').value.trim().toLowerCase();
+    nearbyRows.forEach(function (row) {
+        row.tr.style.display = row.tr.dataset.search.indexOf(q) >= 0 && nearbyGuild.matches(row.guild) && (!onlyDead || row.dead) && (!onlyParty || row.party) ? '' : 'none';
+    });
+}
+document.getElementById('nearby-filter').addEventListener('input', filterNearby);
+var onlyDead = false, onlyParty = false;
+function filterButton(id, flip) {
+    document.getElementById(id).addEventListener('click', function () {
+        var on = flip();
+        this.classList.toggle('active', on);
+        this.setAttribute('aria-pressed', on);
+        filterNearby();
+    });
+}
+filterButton('btn-only-dead', function () { return onlyDead = !onlyDead; });
+filterButton('btn-only-party', function () { return onlyParty = !onlyParty; });
+var nearbyGuild = guildFilter('nearby-guild-filter', filterNearby);
 
 // ---------- Local clock ----------
 function tickClock() {

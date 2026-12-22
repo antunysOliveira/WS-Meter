@@ -8,7 +8,7 @@
 // SAME 13-byte layout as top-level:
 //   [u32 dmg][u32 att][u32 tgt][u8 flag]
 //
-// Confirmed by static RE (docs/CLIENT-RE-R5.md) and validated: 1314/1314 bodies from
+// Confirmed by static RE and validated: 1314/1314 bodies from
 // group-fight dump decompress with exact size match + walk zero orphan bytes.
 
 using System;
@@ -64,49 +64,32 @@ namespace WSEngine
                 // Container tag=492: LZ4-compressed TLV stream inside.
                 if (m.Tag == 492 && m.Body != null && m.Body.Length >= 5)
                 {
-                    ParseContainer(m.Body, m.Time);
+                    ParseContainer(m);
                 }
             }
         }
 
-        void ParseContainer(byte[] body, double msgTime)
+        void ParseContainer(TlvMessage m)
         {
             Bodies492Total++;
-            int pos = 0;
-            int N;
-            if (!ReadVarint(body, ref pos, out N)) return;
-            if (N < 0 || pos + N + 4 != body.Length) return;
-            int trailerOff = pos + N;
-            uint expected = BitConverter.ToUInt32(body, trailerOff);
-            if (expected > 10 * 1024 * 1024) return;   // sanity: 10MB uncompressed limit
+            var box = m.Open492();
+            if (box == null) { Bodies492DecompFail++; return; }
+            if (!box.Exact) return;
+            Bodies492DecompOk++;
 
-            byte[] decompressed;
-            try
-            {
-                decompressed = Lz4.DecompressBlock(body, pos, N, (int)expected);
-                Bodies492DecompOk++;
-            }
-            catch
-            {
-                Bodies492DecompFail++;
-                return;
-            }
-
-            if (decompressed.Length >= ScoreboardMinUncompressedBytes)
+            if (box.UncompressedLength >= ScoreboardMinUncompressedBytes)
             {
                 Bodies492ScoreboardSkipped++;
                 return;
             }
 
             // TLV walk decompressed bytes. Emit tag=427 records.
-            var seg = new TcpSegment { Time = msgTime, ClientToServer = false, Seq = 0, Payload = decompressed };
-            var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-            if (res.S2cOrphanBytes == 0) Bodies492WalkClean++;
-            foreach (var sub in res.Messages)
+            if (box.WalkClean) Bodies492WalkClean++;
+            foreach (var sub in box.Messages)
             {
                 if (sub.Tag == DamageTag && sub.Body != null && sub.Body.Length == DamageBodyLength)
                 {
-                    EmitDamage(msgTime, sub.Body, 0);
+                    EmitDamage(m.Time, sub.Body, 0);
                 }
             }
         }
@@ -130,19 +113,5 @@ namespace WSEngine
             });
         }
 
-        static bool ReadVarint(byte[] b, ref int pos, out int val)
-        {
-            val = 0;
-            int shift = 0;
-            for (int i = 0; i < 5; i++)
-            {
-                if (pos >= b.Length) return false;
-                byte x = b[pos++];
-                val |= (x & 0x7f) << shift;
-                if ((x & 0x80) == 0) return true;
-                shift += 7;
-            }
-            return false;
-        }
     }
 }

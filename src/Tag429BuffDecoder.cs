@@ -41,6 +41,8 @@ namespace WSEngine
         const int Tag = 429;
         const int BodyLen = 20;
         const uint ApplyOp = 0x00040000;
+        const uint ActiveFlag = 0x800;   // buff que já estava ativo; a duração é o que resta
+        const int EffectTag = 428, EffectLen = 18;   // efeito sem item: potes de castelo
 
         // Rebuild the per-entity buff table from the message window. Returns
         // Dictionary<target_id, List<ConsumableBuff>>. Only buffs not yet expired
@@ -64,15 +66,15 @@ namespace WSEngine
 
                 if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    byte[] dec = TryDecompress492(m.Body);
-                    if (dec == null) continue;
-                    var innerSeg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var innerRes = TlvSplit.Parse(new List<TcpSegment> { innerSeg });
-                    foreach (var inner in innerRes.Messages)
+                    var box = m.Open492();
+                    if (box == null) continue;
+                    foreach (var inner in box.Messages)
                     {
                         if (inner == null || inner.Body == null) continue;
                         if (inner.Tag == Tag && inner.Body.Length == BodyLen)
                             Handle(inner.Body, m.Time - captureStartTime, map);
+                        else if (inner.Tag == EffectTag && inner.Body.Length == EffectLen)
+                            HandlePotion(inner.Body, m.Time - captureStartTime, map);
                     }
                 }
             }
@@ -92,7 +94,7 @@ namespace WSEngine
         static void Handle(byte[] body, double t, Dictionary<uint, List<ConsumableBuff>> map)
         {
             uint op = BitConverter.ToUInt32(body, 0);
-            if (op != ApplyOp) return;
+            if ((op & ~ActiveFlag) != ApplyOp) return;
 
             uint target = BitConverter.ToUInt32(body, 4);
             if (target == 0) return;
@@ -101,6 +103,22 @@ namespace WSEngine
             int item = BitConverter.ToUInt16(body, 18);
 
             if (item <= 0) return;
+            Add(map, target, infl, item, dur, t);
+        }
+
+        // [flags u16][efeito u16][alvo u32][n u32][duração ms i32][?? u16]
+        static void HandlePotion(byte[] body, double t, Dictionary<uint, List<ConsumableBuff>> map)
+        {
+            if ((BitConverter.ToUInt16(body, 0) & ~ActiveFlag) != 0) return;
+            int item = GameData.CastlePotion(BitConverter.ToUInt16(body, 2));
+            uint target = BitConverter.ToUInt32(body, 4);
+            if (item == 0 || target == 0) return;
+            Add(map, target, BitConverter.ToInt32(body, 8), item, BitConverter.ToInt32(body, 12), t);
+        }
+
+        static void Add(Dictionary<uint, List<ConsumableBuff>> map, uint target, int infl, int item, int dur, double t)
+        {
+            if (dur < 0 && dur > -3000) dur = 0;   // acabando agora, não é "sem prazo"
             // Cap absurd durations. -1 = permanent = keep as int.MaxValue.
             if (dur < 0) dur = int.MaxValue;
 
@@ -137,36 +155,6 @@ namespace WSEngine
                 if (sameSlot) list.RemoveAt(k);
             }
             list.Add(b);
-        }
-
-        static byte[] TryDecompress492(byte[] body)
-        {
-            try
-            {
-                int pos = 0;
-                int N;
-                if (!ReadVarint(body, ref pos, out N)) return null;
-                if (N < 0 || pos + N + 4 > body.Length) return null;
-                uint expected = BitConverter.ToUInt32(body, pos + N);
-                if (expected > 10 * 1024 * 1024) return null;
-                return Lz4.DecompressBlock(body, pos, N, (int)expected);
-            }
-            catch { return null; }
-        }
-
-        static bool ReadVarint(byte[] buf, ref int pos, out int val)
-        {
-            val = 0;
-            int shift = 0;
-            while (pos < buf.Length)
-            {
-                byte b = buf[pos++];
-                val |= (b & 0x7F) << shift;
-                if ((b & 0x80) == 0) return true;
-                shift += 7;
-                if (shift > 28) return false;
-            }
-            return false;
         }
     }
 }

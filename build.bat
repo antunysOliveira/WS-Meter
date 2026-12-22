@@ -19,12 +19,14 @@ if not exist "%CSC%" (
     "%~dp0src\Capture.cs" ^
     "%~dp0src\Reassembly.cs" ^
     "%~dp0src\TlvSplit.cs" ^
+    "%~dp0src\LiveStream.cs" ^
     "%~dp0src\TlvScan.cs" ^
     "%~dp0src\ContainerStats.cs" ^
     "%~dp0src\FindValue.cs" ^
     "%~dp0src\Opcodes.cs" ^
     "%~dp0src\GameData.cs" ^
     "%~dp0src\PlayerResolver.cs" ^
+    "%~dp0src\AreaReader.cs" ^
     "%~dp0src\EntityState.cs" ^
     "%~dp0src\Replay.cs" ^
     "%~dp0src\Inventory.cs" ^
@@ -35,6 +37,9 @@ if not exist "%CSC%" (
     "%~dp0src\Lz4.cs" ^
     "%~dp0src\TlvDamageDecoderV3.cs" ^
     "%~dp0src\Tag99HealDecoder.cs" ^
+    "%~dp0src\ManaDecoder.cs" ^
+    "%~dp0src\PartyTracker.cs" ^
+    "%~dp0src\GuildNames.cs" ^
     "%~dp0src\Tag429BuffDecoder.cs" ^
     "%~dp0src\Tag9NameDecoder.cs" ^
     "%~dp0src\Tag26EntitySpawnDecoder.cs" ^

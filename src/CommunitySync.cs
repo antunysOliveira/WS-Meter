@@ -1,5 +1,5 @@
 // CommunitySync — shared cache de nick + classId entre WS-engines
-// via Supabase Postgres. Ver docs/superpowers/specs/2026-09-23-community-sync-design.md
+// via Supabase Postgres.
 //
 // Módulo aditivo, thread-safe. Sem cache em disco — backend é a única fonte
 // de verdade. Boot faz pull síncrono pra popular RAM. Push loop compara

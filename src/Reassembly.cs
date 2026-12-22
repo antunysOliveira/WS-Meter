@@ -8,6 +8,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace WSEngine
@@ -19,10 +20,17 @@ namespace WSEngine
         public byte[] Payload;
         public uint Seq;
         public byte Flags;       // TCP header byte 13: FIN=0x01, SYN=0x02, RST=0x04, PSH=0x08, ACK=0x10
+        public int Conn;         // connection id (new one per remote/local port pair and per SYN)
+        public bool Gap;         // true: bytes missing (never captured) right before this segment
+        public long Rel;         // position of the first payload byte inside its connection+direction
+
+        public TcpSegment Copy() { return (TcpSegment)MemberwiseClone(); }
     }
 
     static class PcapngReader
     {
+        public const int MaxScan = 8000;   // packets: enough to identify dominant peer, cheap on big pcaps
+
         // Scan pcap headers to identify dominant remote TCP endpoint (non-RFC1918,
         // non-loopback). Used when caller passes empty/null serverIp — Warspear's
         // game server IP changes across patches, so hardcoding is brittle. Picks
@@ -46,7 +54,6 @@ namespace WSEngine
             var v6Bytes = new Dictionary<string, long>();
             int pos = 0;
             int scanned = 0;
-            const int MaxScan = 8000;   // enough to identify dominant peer, cheap on big pcaps
             while (pos + 12 <= all.Length && scanned < MaxScan)
             {
                 if (pos + 8 > all.Length) break;
@@ -147,30 +154,52 @@ namespace WSEngine
                 }
                 serverIp = detected;
             }
-            var sb = new StringBuilder();
+            var cursor = new Cursor(serverIp);
+            var segs = cursor.ReadNew(path);
+            diag = cursor.Diag;
+            return Reassemble(segs);
+        }
+
+        // Reads a pcapng that may still be growing: each ReadNew returns the packets
+        // written since the previous call, exactly as captured (not reassembled).
+        internal class Cursor
+        {
+            public readonly string ServerIp;
+            public string Diag = "";
+            public int Packets { get { return nEpb; } }
+
+            long offset;
+            double tsResol = 1e-9; // pcapng default is often 1e-6 (usec) or 1e-9 (nsec); we detect from IDB
+            byte lastIfTsResol = 6; // default 10^-6
+            int nEpb, nTcp, nIpv4, nIpv6;
+
+            public Cursor(string serverIp) { ServerIp = serverIp; }
+
+            public List<TcpSegment> ReadNew(string path)
+            {
             var segs = new List<TcpSegment>();
             byte[] all;
             try
             {
                 // Use FileShare.ReadWrite so we can read while dumpcap is still writing.
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var ms = new MemoryStream())
                 {
-                    fs.CopyTo(ms);
-                    all = ms.ToArray();
+                    long size = fs.Length - offset;
+                    if (size <= 0) return segs;
+                    all = new byte[size];
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    int got = 0, n;
+                    while (got < all.Length && (n = fs.Read(all, got, all.Length - got)) > 0) got += n;
+                    if (got < all.Length) Array.Resize(ref all, got);
                 }
             }
-            catch (Exception ex) { diag = "read error: " + ex.Message; return segs; }
+            catch (Exception ex) { Diag = "read error: " + ex.Message; return segs; }
 
             int pos = 0;
-            double tsResol = 1e-9; // pcapng default is often 1e-6 (usec) or 1e-9 (nsec); we detect from IDB
-            byte lastIfTsResol = 6; // default 10^-6
-
-            int nEpb = 0, nTcp = 0, nIpv4 = 0, nIpv6 = 0;
             // Server IP normalization: IPv6 comparisons must be case- and format-insensitive
             // (e.g. "2a02:6EA0:D01C::3" vs "2a02:6ea0:d01c::3"). Normalize once up-front and
             // compare on the canonical form.
-            string serverIpNorm = NormalizeIp(serverIp);
+            string serverIpNorm = NormalizeIp(ServerIp);
             bool serverIsV6 = serverIpNorm != null && serverIpNorm.IndexOf(':') >= 0;
 
             while (pos + 12 <= all.Length)
@@ -270,7 +299,8 @@ namespace WSEngine
                                                     ClientToServer = !srcIsServer,
                                                     Payload = payload,
                                                     Seq = seq,
-                                                    Flags = flags
+                                                    Flags = flags,
+                                                    Conn = ConnKey(all, tcpStart, srcIsServer)
                                                 });
                                             }
                                         }
@@ -284,7 +314,8 @@ namespace WSEngine
                                                 ClientToServer = !srcIsServer,
                                                 Payload = new byte[0],
                                                 Seq = seq,
-                                                Flags = flags
+                                                Flags = flags,
+                                                Conn = ConnKey(all, tcpStart, srcIsServer)
                                             });
                                         }
                                     }
@@ -331,7 +362,8 @@ namespace WSEngine
                                                 ClientToServer = !srcIsServer,
                                                 Payload = payload,
                                                 Seq = seq,
-                                                Flags = flags
+                                                Flags = flags,
+                                                Conn = ConnKey(all, tcpStart, srcIsServer)
                                             });
                                         }
                                     }
@@ -345,7 +377,8 @@ namespace WSEngine
                                             ClientToServer = !srcIsServer,
                                             Payload = new byte[0],
                                             Seq = seq,
-                                            Flags = flags
+                                            Flags = flags,
+                                            Conn = ConnKey(all, tcpStart, srcIsServer)
                                         });
                                     }
                                 }
@@ -355,9 +388,97 @@ namespace WSEngine
                 }
                 pos += (int)blockLen;
             }
-            sb.AppendFormat("serverIp={0}, EPB={1}, IPv4={2}, IPv6={3}, TCP-with-payload-matching-server={4}, tsResol=1e-{5}", serverIp, nEpb, nIpv4, nIpv6, nTcp, Math.Log10(1.0 / tsResol));
-            diag = sb.ToString();
+            offset += pos;   // an incomplete last block is read again next time
+            Diag = string.Format("serverIp={0}, EPB={1}, IPv4={2}, IPv6={3}, TCP-with-payload-matching-server={4}, tsResol=1e-{5}", ServerIp, nEpb, nIpv4, nIpv6, nTcp, Math.Log10(1.0 / tsResol));
             return segs;
+            }
+        }
+
+        // (server port << 16 | client port): same value for both directions of a connection.
+        static int ConnKey(byte[] all, int tcpStart, bool srcIsServer)
+        {
+            int src = (all[tcpStart] << 8) | all[tcpStart + 1];
+            int dst = (all[tcpStart + 2] << 8) | all[tcpStart + 3];
+            return srcIsServer ? (src << 16) | dst : (dst << 16) | src;
+        }
+
+        internal class Flow
+        {
+            public int Conn;
+            public long LastRel;
+            public uint LastSeq;
+            public long Next;      // position right after the last byte received
+            public List<KeyValuePair<long, TcpSegment>> Segs = new List<KeyValuePair<long, TcpSegment>>();
+        }
+
+        internal static long FlowKey(TcpSegment s)
+        {
+            return ((long)(uint)s.Conn << 1) | (s.ClientToServer ? 1L : 0L);
+        }
+
+        // Puts each connection+direction in TCP sequence order, dropping retransmitted
+        // bytes and flagging holes. The game stream is length-prefixed: one swapped or
+        // duplicated packet left in arrival order misaligns TlvSplit for the rest of
+        // the capture (damage stops counting while the meter still looks alive).
+        // openFlows (optional) receives the current state of every connection+direction.
+        internal static List<TcpSegment> Reassemble(List<TcpSegment> segs, Dictionary<long, Flow> openFlows = null)
+        {
+            var current = openFlows ?? new Dictionary<long, Flow>();
+            var flows = new List<Flow>();
+            foreach (var s in segs)
+            {
+                long key = FlowKey(s);
+                bool syn = (s.Flags & 0x02) != 0;
+                Flow f;
+                if (!current.TryGetValue(key, out f) || (syn && s.Seq != f.Segs[0].Value.Seq))
+                {
+                    f = new Flow { Conn = flows.Count + 1, LastSeq = s.Seq };
+                    current[key] = f;
+                    flows.Add(f);
+                }
+                // Signed difference handles the u32 sequence wrap.
+                f.LastRel += unchecked((int)(s.Seq - f.LastSeq));
+                f.LastSeq = s.Seq;
+                // SYN occupies one sequence number, so its data starts at seq+1.
+                f.Segs.Add(new KeyValuePair<long, TcpSegment>(f.LastRel + (syn ? 1 : 0), s));
+            }
+
+            var result = new List<TcpSegment>(segs.Count);
+            foreach (var f in flows)
+            {
+                bool first = true;
+                long next = 0;
+                double time = 0;
+                foreach (var kv in f.Segs.OrderBy(x => x.Key))   // OrderBy is stable
+                {
+                    var s = kv.Value;
+                    long rel = kv.Key;
+                    if (first) { next = rel; time = s.Time; first = false; }
+                    int skip = 0;
+                    if (rel < next)
+                    {
+                        if (s.Payload.Length > 0 && rel + s.Payload.Length <= next) continue;   // pure duplicate
+                        skip = s.Payload.Length > 0 ? (int)(next - rel) : 0;
+                    }
+                    if (skip > 0)
+                    {
+                        var rest = new byte[s.Payload.Length - skip];
+                        Array.Copy(s.Payload, skip, rest, 0, rest.Length);
+                        s.Payload = rest;
+                    }
+                    s.Gap = rel > next;
+                    s.Conn = f.Conn;
+                    s.Rel = rel + skip;
+                    // Bytes are only usable once everything before them arrived.
+                    if (s.Time < time) s.Time = time;
+                    time = s.Time;
+                    if (s.Payload.Length > 0) next = rel + skip + s.Payload.Length;
+                    result.Add(s);
+                }
+                f.Next = next;
+                f.Segs = null;
+            }
+            return result.OrderBy(s => s.Time).ToList();   // stable: keeps per-flow order on ties
         }
 
         // Format 16-byte IPv6 address in canonical compressed form (RFC 5952):

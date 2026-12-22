@@ -47,7 +47,7 @@ namespace WSEngine
         readonly string _path;
         SQLiteConnection _conn;
         long _currentSessionId;
-        readonly HashSet<int> _seenStreamPos = new HashSet<int>();
+        readonly HashSet<long> _seenKeys = new HashSet<long>();
 
         // Batched insert buffers
         readonly List<RawRow> _pendingRaw = new List<RawRow>();
@@ -140,7 +140,7 @@ namespace WSEngine
         public long StartSession(string pcapPath)
         {
             FlushInternal();
-            _seenStreamPos.Clear();
+            _seenKeys.Clear();
             long now = UnixMs();
             using (var cmd = _conn.CreateCommand())
             {
@@ -165,7 +165,7 @@ namespace WSEngine
                 cmd.ExecuteNonQuery();
             }
             _currentSessionId = 0;
-            _seenStreamPos.Clear();
+            _seenKeys.Clear();
         }
 
         public long CurrentSessionId { get { return _currentSessionId; } }
@@ -219,7 +219,7 @@ namespace WSEngine
             return list;
         }
 
-        // Insert a batch of TlvMessages, skipping already-seen ones by StreamPos.
+        // Insert a batch of TlvMessages, skipping already-seen ones by Key.
         // Direction is filtered by the caller (typically only s2c is stored).
         public int InsertRawBatch(IList<TlvMessage> msgs)
         {
@@ -228,7 +228,7 @@ namespace WSEngine
             foreach (var m in msgs)
             {
                 if (m == null || m.Body == null) continue;
-                if (!_seenStreamPos.Add(m.StreamPos)) continue;
+                if (!_seenKeys.Add(m.Key)) continue;
                 long ts = (long)(m.Time * 1000.0);
                 _pendingRaw.Add(new RawRow { Ts = ts, Tag = m.Tag, Body = m.Body });
                 added++;

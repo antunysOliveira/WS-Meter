@@ -50,26 +50,16 @@ namespace WSEngine
                 }
                 if (m.Tag == 492 && m.Body != null && m.Body.Length >= 5)
                 {
-                    ScanContainer(m.Body, nameMap, classIdMap);
+                    ScanContainer(m, nameMap, classIdMap);
                 }
             }
         }
 
-        static void ScanContainer(byte[] body, Dictionary<uint, string> nameMap, Dictionary<uint, byte> classIdMap)
+        static void ScanContainer(TlvMessage m, Dictionary<uint, string> nameMap, Dictionary<uint, byte> classIdMap)
         {
-            int pos = 0;
-            int N;
-            if (!ReadVarint(body, ref pos, out N)) return;
-            if (N < 0 || pos + N + 4 != body.Length) return;
-            uint expected = BitConverter.ToUInt32(body, pos + N);
-            if (expected > 10 * 1024 * 1024) return;
-            byte[] dec;
-            try { dec = Lz4.DecompressBlock(body, pos, N, (int)expected); }
-            catch { return; }
-
-            var seg = new TcpSegment { Time = 0.0, ClientToServer = false, Seq = 0, Payload = dec };
-            var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-            foreach (var sub in res.Messages)
+            var box = m.Open492();
+            if (box == null || !box.Exact) return;
+            foreach (var sub in box.Messages)
             {
                 if (sub.Tag == Tag && sub.Body != null) DecodeBody(sub.Body, nameMap, classIdMap);
             }

@@ -40,6 +40,11 @@ public static class GameData
     static readonly Dictionary<int,    string> _influences   = new Dictionary<int,    string>();
     static readonly Dictionary<int,    string> _factions     = new Dictionary<int,    string>();
     static readonly Dictionary<int,    string> _quests       = new Dictionary<int,    string>();
+    // Ícones (assets/game-icons/<n>.png), gerados por tools/build-icons.js.
+    static readonly Dictionary<int,    string> _itemIcons    = new Dictionary<int,    string>();
+    static readonly Dictionary<int,    string> _effectIcons  = new Dictionary<int,    string>();   // "ícone|nome|tipo"
+    static readonly Dictionary<int,    string> _skillIcons   = new Dictionary<int,    string>();   // "ícone|nome"
+    static readonly Dictionary<string, int>    _petIcons     = new Dictionary<string, int>();
     static volatile bool _loaded = false;
     static readonly object _lock  = new object();
 
@@ -133,6 +138,15 @@ public static class GameData
                     (s, v) => { int id; if (int.TryParse(s, out id) && !_items.ContainsKey(id)) _items[id] = v; });
             }
 
+            LoadFlatStringMap(Path.Combine(dataDir, "item-icons.json"),
+                delegate(string k, string v) { int id; if (int.TryParse(k, out id)) _itemIcons[id] = v; });
+            LoadFlatStringMap(Path.Combine(dataDir, "effect-icons.json"),
+                delegate(string k, string v) { int id; if (int.TryParse(k, out id)) _effectIcons[id] = v; });
+            LoadFlatStringMap(Path.Combine(dataDir, "skill-icons.json"),
+                delegate(string k, string v) { int id; if (int.TryParse(k, out id)) _skillIcons[id] = v; });
+            LoadFlatStringMap(Path.Combine(dataDir, "pet-icons.json"),
+                delegate(string k, string v) { int n; if (int.TryParse(v, out n)) _petIcons[k] = n; });
+
             LoadFlatStringMap(Path.Combine(dataDir, "territory-names.json"),
                 (s, v) => { int id; if (int.TryParse(s, out id)) _territories[id] = v; });
 
@@ -192,7 +206,73 @@ public static class GameData
     public static string WeaponName(int id)     { string v; return _weapons    .TryGetValue(id, out v) ? v : null; }
     public static string ArmorName(int id)      { string v; return _armors     .TryGetValue(id, out v) ? v : null; }
     public static string ConsumableName(int id) { string v; return _consumables.TryGetValue(id, out v) ? v : null; }
-    public static string ConsumableCategory(int id) { string v; return _consumableCat.TryGetValue(id, out v) ? v : null; }
+    public static string ConsumableCategory(int id)
+    {
+        if (id == PotRage) return "pot agro";   // cada pote de castelo tem o seu lugar, soma com a poção comum
+        if (id == PotCalm) return "pot calma";
+        if (id == PotHeal) return "pot cura";
+        string v; return _consumableCat.TryGetValue(id, out v) ? v : null;
+    }
+
+    // Potes feitas no castelo. O jogo avisa delas como efeito (314 a 316), sem dizer o item nem
+    // se é Menor, Comum ou Maior; usamos o item Maior só para a imagem.
+    const int PotCalm = 21921, PotRage = 21922, PotHeal = 21923;
+    public static int CastlePotion(int effectId)
+    {
+        return effectId == 314 ? PotRage : effectId == 315 ? PotCalm : effectId == 316 ? PotHeal : 0;
+    }
+
+    // Nome de um consumível ativo em alguém.
+    public static string BuffName(int id)
+    {
+        if (id == PotRage) return "Poção de Raiva (castelo)";
+        if (id == PotCalm) return "Poção de Tranquilidade (castelo)";
+        if (id == PotHeal) return "Poção de Força Vital (castelo)";
+        return ConsumableName(id) ?? ("item " + id);
+    }
+
+    // Pote feita no castelo, pergaminho "dos Mestres" de um castelo, ou item com o castelo no nome.
+    public static bool IsCastleItem(int id)
+    {
+        if (id == PotRage || id == PotCalm || id == PotHeal) return true;
+        string n = ConsumableName(id);
+        return n != null && (n.Contains(" dos Mestres d") || n.EndsWith(" do Castelo") || n.EndsWith(" da Fortaleza"));
+    }
+    // Número da imagem em assets/game-icons, ou 0 quando não há.
+    public static int ItemIcon(int id)         { string v; int n; return _itemIcons.TryGetValue(id, out v) && int.TryParse(v, out n) ? n : 0; }
+    public static int PetIcon(string name)     { int n; return name != null && _petIcons.TryGetValue(name, out n) ? n : 0; }
+
+    // Nome e imagem de um efeito ativo. O nome próprio do buff vale mais que o da habilidade que o causou.
+    public static bool EffectInfo(int effectId, int skillId, out int icon, out string name)
+    {
+        int skillIcon; string skillName;
+        SplitIcon(_effectIcons, effectId, out icon, out name);
+        SplitIcon(_skillIcons, skillId, out skillIcon, out skillName);
+        if (icon == 0) { icon = skillIcon; name = skillName; }
+        if (name == "") name = skillName != "" ? skillName : "efeito " + effectId;
+        return icon != 0;
+    }
+
+    // Tipo do buff, o mesmo que o jogo usa em "Exibição de efeito":
+    // 0 habilidade, 1 e 2 arena, 3 temporada, 4 evento global, 5 castelo/guilda, 6 e 7 eventos da Neve e das Areias.
+    public static int EffectType(int effectId)
+    {
+        string v; int t;
+        if (!_effectIcons.TryGetValue(effectId, out v)) return 0;
+        return int.TryParse(v.Substring(v.LastIndexOf('|') + 1), out t) ? t : 0;
+    }
+
+    static void SplitIcon(Dictionary<int, string> map, int id, out int icon, out string name)
+    {
+        string v; icon = 0; name = "";
+        if (!map.TryGetValue(id, out v)) return;
+        int bar = v.IndexOf('|');
+        if (bar < 0) return;
+        int.TryParse(v.Substring(0, bar), out icon);
+        int end = v.IndexOf('|', bar + 1);
+        name = end < 0 ? v.Substring(bar + 1) : v.Substring(bar + 1, end - bar - 1);
+    }
+
     public static string ItemName(int id)       { string v; return _items      .TryGetValue(id, out v) ? v : null; }
     public static string TerritoryName(int id)  { string v; return _territories.TryGetValue(id, out v) ? v : null; }
     public static string AchievementName(int id){ string v; return _achievements.TryGetValue(id, out v) ? v : null; }

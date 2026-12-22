@@ -8,7 +8,7 @@
 //
 // Framing: post-Fase 2, this uses TlvSplit (varint tag + varint len + body). The old
 // byte-scan framer (Framing.cs) is deprecated; --replay's digest changed vs the pre-TLV
-// baseline (intentional — framing itself changed). See docs/PROTOCOL-NOTES.md.
+// baseline (intentional — framing itself changed).
 
 using System;
 using System.Collections.Generic;

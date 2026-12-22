@@ -58,8 +58,7 @@ namespace WSEngine
             //             Correct interpretation: this is heal RECEIVED (not cast).
             //             Evidence: sum(tag=99 amount) by TGT matches EXATO for players
             //             with zero overheal; players with self-only heals show placar
-            //             < raw sum by exactly the overheal delta. See docs/PROTOCOL-NOTES.md
-            //             Fase 9 for full breakdown by src→tgt matrix.
+            //             < raw sum by exactly the overheal delta.
             //   u32[3]  = entity_id
             public byte ClassId    { get { return Flags[0]; } }
             public byte Level      { get { return Flags[2]; } }
@@ -85,26 +84,17 @@ namespace WSEngine
                 }
                 if (m.Tag == 492 && m.Body != null && m.Body.Length >= 5)
                 {
-                    ScanContainer(m.Body, nameMap, classIdMap, raw);
+                    ScanContainer(m, nameMap, classIdMap, raw);
                 }
             }
         }
 
-        static void ScanContainer(byte[] body, Dictionary<uint, string> nameMap,
+        static void ScanContainer(TlvMessage m, Dictionary<uint, string> nameMap,
                                   Dictionary<uint, byte> classIdMap, List<Entry> raw)
         {
-            int pos = 0;
-            int N;
-            if (!ReadVarint(body, ref pos, out N)) return;
-            if (N < 0 || pos + N + 4 != body.Length) return;
-            uint expected = BitConverter.ToUInt32(body, pos + N);
-            if (expected > 10 * 1024 * 1024) return;
-            byte[] dec;
-            try { dec = Lz4.DecompressBlock(body, pos, N, (int)expected); }
-            catch { return; }
-            var seg = new TcpSegment { Time = 0.0, ClientToServer = false, Seq = 0, Payload = dec };
-            var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-            foreach (var sub in res.Messages)
+            var box = m.Open492();
+            if (box == null || !box.Exact) return;
+            foreach (var sub in box.Messages)
             {
                 if (sub.Tag == Tag && sub.Body != null) DecodeBody(sub.Body, nameMap, classIdMap, raw);
             }

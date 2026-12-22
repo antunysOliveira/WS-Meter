@@ -22,7 +22,7 @@
 //   > 10.000   → forte  (elites/mini-bosses de zona)
 //   ≤ 10.000   → comum  (mobs padrão)
 //
-// Nota: legacy layout doc (CLAUDE.md antigo) descrevia bytes 2-3 como
+// Nota: o layout antigo descrevia bytes 2-3 como
 // "counter" e 4-7 como "summon_id". Isso era pra pets de player (tag=26
 // também usado). Empiricamente pra mob spawns o layout acima está correto.
 
@@ -87,11 +87,9 @@ namespace WSEngine
 
                 if (m.Tag == 492 && m.Body.Length >= 5)
                 {
-                    byte[] dec = TryDecompress492(m.Body);
-                    if (dec == null) continue;
-                    var seg = new TcpSegment { Time = m.Time, ClientToServer = false, Seq = 0, Payload = dec };
-                    var inner = TlvSplit.Parse(new List<TcpSegment> { seg });
-                    foreach (var im in inner.Messages)
+                    var box = m.Open492();
+                    if (box == null) continue;
+                    foreach (var im in box.Messages)
                     {
                         if (im == null || im.Body == null) continue;
                         if (im.Tag == Tag && (im.Body.Length == BodyLenOld || im.Body.Length == BodyLenNew))
@@ -131,36 +129,6 @@ namespace WSEngine
             };
             // Último wins — se spawn re-emitido, atualiza (mob pode reset em respawn)
             map[entityId] = info;
-        }
-
-        static byte[] TryDecompress492(byte[] body)
-        {
-            try
-            {
-                int pos = 0;
-                int N;
-                if (!ReadVarint(body, ref pos, out N)) return null;
-                if (N < 0 || pos + N + 4 > body.Length) return null;
-                uint expected = BitConverter.ToUInt32(body, pos + N);
-                if (expected > 10 * 1024 * 1024) return null;
-                return Lz4.DecompressBlock(body, pos, N, (int)expected);
-            }
-            catch { return null; }
-        }
-
-        static bool ReadVarint(byte[] buf, ref int pos, out int val)
-        {
-            val = 0;
-            int shift = 0;
-            while (pos < buf.Length)
-            {
-                byte b = buf[pos++];
-                val |= (b & 0x7F) << shift;
-                if ((b & 0x80) == 0) return true;
-                shift += 7;
-                if (shift > 28) return false;
-            }
-            return false;
         }
     }
 }

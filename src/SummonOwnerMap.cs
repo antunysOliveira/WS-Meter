@@ -5,7 +5,7 @@
 //   - AllSummonEids set: every entity_id whose type_id is a registered summon
 //     (SummonRegistry), regardless of whether the owner field is populated.
 //
-// [LIDO] static RE (docs/CLIENT-RE-R5.md + spawn26 probes 2026-09-21):
+// [LIDO] static RE (+ spawn26 probes 2026-09-21):
 //   tag=26 wire class reader FUN_00664d00 body layout (41 bytes):
 //     +0     u16    type_id  (key in mob-types.json / SummonRegistry.ByTid)
 //     +2     u32    entity_id
@@ -19,7 +19,6 @@
 // [MEDIDO 2026-09-25 - pós update Warspear v13.4.4]
 //   High byte do entity_id mudou de 0x05 para 0x0B em TODOS os spawns
 //   (mobs e invocações). Layout do body ficou idêntico.
-//   Ver docs/PROTOCOL-NOTES.md seção "2026-09-25 entity_id range shift".
 //
 // Filtro anterior "(summonId >> 24) != 0x05" foi removido: classificação de
 // invocação passou a ser feita SOMENTE pela whitelist SummonRegistry (tid),
@@ -76,27 +75,17 @@ namespace WSEngine
 
                 if (m.Tag == 492 && m.Body != null && m.Body.Length >= 5)
                 {
-                    ScanContainer(m.Body, r);
+                    ScanContainer(m, r);
                 }
             }
             return r;
         }
 
-        static void ScanContainer(byte[] body, SummonMapResult r)
+        static void ScanContainer(TlvMessage m, SummonMapResult r)
         {
-            int pos = 0;
-            int N;
-            if (!ReadVarint(body, ref pos, out N)) return;
-            if (N < 0 || pos + N + 4 != body.Length) return;
-            uint expected = BitConverter.ToUInt32(body, pos + N);
-            if (expected > 10 * 1024 * 1024) return;
-            byte[] decompressed;
-            try { decompressed = Lz4.DecompressBlock(body, pos, N, (int)expected); }
-            catch { return; }
-
-            var seg = new TcpSegment { Time = 0.0, ClientToServer = false, Seq = 0, Payload = decompressed };
-            var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-            foreach (var sub in res.Messages)
+            var box = m.Open492();
+            if (box == null || !box.Exact) return;
+            foreach (var sub in box.Messages)
             {
                 if (sub.Tag == SpawnTag && sub.Body != null && sub.Body.Length >= MinSpawnBodyLen)
                     AddIfSummon(r, sub.Body);
@@ -121,18 +110,5 @@ namespace WSEngine
             if (!r.Owners.ContainsKey(summonId)) r.Owners[summonId] = ownerId;
         }
 
-        static bool ReadVarint(byte[] b, ref int pos, out int val)
-        {
-            val = 0; int shift = 0;
-            for (int i = 0; i < 5; i++)
-            {
-                if (pos >= b.Length) return false;
-                byte x = b[pos++];
-                val |= (x & 0x7f) << shift;
-                if ((x & 0x80) == 0) return true;
-                shift += 7;
-            }
-            return false;
-        }
     }
 }

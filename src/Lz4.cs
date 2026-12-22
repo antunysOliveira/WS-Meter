@@ -1,6 +1,6 @@
 // ==================== LZ4 Block-format Decoder ====================
 //
-// Confirmed by static RE of warspear.exe (2026-09-21, docs/CLIENT-RE-R5.md).
+// Confirmed by static RE of warspear.exe (2026-09-21).
 // Function FUN_005498a0 in client decompresses tag=492 payload as LZ4.
 //
 // Wire tag=492 body:

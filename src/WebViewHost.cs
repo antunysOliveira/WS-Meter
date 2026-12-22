@@ -155,6 +155,12 @@ namespace WSEngine
             Post("{\"type\":\"players\",\"roster\":" + rosterJson + "}");
         }
 
+        // people: JSON array lido do jogo. error: motivo quando a leitura falhou ("" = ok).
+        public void PushNearby(string peopleJson, string error)
+        {
+            Post("{\"type\":\"nearby\",\"error\":\"" + JsonEscape(error) + "\",\"people\":" + peopleJson + "}");
+        }
+
         public void PushCaptureList(string itemsJson)
         {
             Post("{\"type\":\"capture-list\",\"items\":" + itemsJson + "}");

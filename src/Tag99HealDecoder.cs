@@ -61,43 +61,26 @@ namespace WSEngine
                 }
                 if (m.Tag == 492 && m.Body != null && m.Body.Length >= 5)
                 {
-                    ParseContainer(m.Body, m.Time);
+                    ParseContainer(m);
                 }
             }
         }
 
-        void ParseContainer(byte[] body, double msgTime)
+        void ParseContainer(TlvMessage m)
         {
             Bodies492Total++;
-            int pos = 0;
-            int N;
-            if (!ReadVarint(body, ref pos, out N)) return;
-            if (N < 0 || pos + N + 4 != body.Length) return;
-            int trailerOff = pos + N;
-            uint expected = BitConverter.ToUInt32(body, trailerOff);
-            if (expected > 10 * 1024 * 1024) return;
+            var box = m.Open492();
+            if (box == null) { Bodies492DecompFail++; return; }
+            if (!box.Exact) return;
+            Bodies492DecompOk++;
 
-            byte[] decompressed;
-            try
-            {
-                decompressed = Lz4.DecompressBlock(body, pos, N, (int)expected);
-                Bodies492DecompOk++;
-            }
-            catch
-            {
-                Bodies492DecompFail++;
-                return;
-            }
+            if (box.UncompressedLength >= ScoreboardMinUncompressedBytes) return;
 
-            if (decompressed.Length >= ScoreboardMinUncompressedBytes) return;
-
-            var seg = new TcpSegment { Time = msgTime, ClientToServer = false, Seq = 0, Payload = decompressed };
-            var res = TlvSplit.Parse(new List<TcpSegment> { seg });
-            foreach (var sub in res.Messages)
+            foreach (var sub in box.Messages)
             {
                 if (sub.Tag == HealTag && sub.Body != null && sub.Body.Length == HealBodyLength)
                 {
-                    Emit(msgTime, sub.Body, 0);
+                    Emit(m.Time, sub.Body, 0);
                 }
             }
         }
@@ -120,19 +103,5 @@ namespace WSEngine
             });
         }
 
-        static bool ReadVarint(byte[] b, ref int pos, out int val)
-        {
-            val = 0;
-            int shift = 0;
-            for (int i = 0; i < 5; i++)
-            {
-                if (pos >= b.Length) return false;
-                byte x = b[pos++];
-                val |= (x & 0x7f) << shift;
-                if ((x & 0x80) == 0) return true;
-                shift += 7;
-            }
-            return false;
-        }
     }
 }
