@@ -239,7 +239,7 @@ function fmtNumber(n) {
 }
 function fmtDps(n) {
     if (!n || n <= 0) return '--';
-    return n.toFixed(2);
+    return String(Math.round(n));
 }
 
 // ---------- Color helpers ----------
@@ -506,11 +506,10 @@ function renderLeaderboard(rows) {
         participants.sort(function (a, b) { return damageFor(b) - damageFor(a); });
     }
     healOnly.sort(function (a, b) { return (b.healingDone || 0) - (a.healingDone || 0); });
-    lastParticipants = participants.slice();   // os botões de copiar usam todos, com ou sem filtro de guilda
-
     lutaGuild.update(rows.filter(function (r) { return !isMobRowId(r.id); }));
     var ofGuild = function (r) { return lutaGuild.matches(r.guild); };
     participants = participants.filter(ofGuild);
+    lastParticipants = participants.slice();   // os botões de copiar levam só a guilda escolhida no filtro
     healOnly = healOnly.filter(ofGuild);
 
     // Max damage for bar scaling (participants only) — usa valor filtrado
@@ -745,7 +744,7 @@ function buildCopyText(people, mode, wanted) {
         cura: function () {
             return titled('💚 Cura por classe', perClass(healing, ':', Infinity, function (list) {
                 return list.map(function (p) {
-                    return '· ' + p.name + ' — DPS ' + fmtNumPt(p.dps || 0, 2) + ' | Cura ' + fmtNumPt(p.healingDone, 0);
+                    return '· ' + p.name + ' — Cura ' + fmtNumPt(p.healingDone, 0);
                 });
             }));
         },
@@ -782,6 +781,8 @@ function copyTopToClipboard(mode) {
         return;
     }
     var text = buildCopyText(lastParticipants || [], mode, wanted);
+    var guild = document.getElementById('luta-guild');
+    if (guild.selectedIndex > 0) label += ', só ' + guild.selectedOptions[0].text.replace(/ \(\d+\)$/, '');
     if (!text) { setStatus('Nada para copiar (' + label + ').'); return; }
     var done = function () { setStatus('Texto copiado (' + label + ').'); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1087,6 +1088,7 @@ var BUFF_GROUPS = [
     { key: 'arena',      types: [1, 2], label: 'Arena' },
     { key: 'eventos',    types: [4, 6, 7], label: 'Evento global' },
     { key: 'castelo',    types: [5],    label: 'Castelo e guilda' },
+    { key: 'bonus',      types: [100],  label: 'Outros bônus' },   // longos e sem nome nas tabelas do jogo
     { key: 'habilidade', types: [0],    label: 'Habilidades e talentos' }
 ];
 var hiddenBuffs = loadHidden('ws:hiddenBuffs');       // 'eu:arena' -> true
@@ -1394,7 +1396,11 @@ function countedIcon(icon, name, count, cls) {
         im.src = gameIconPath(icon);
         im.alt = name;
         box.appendChild(im);
-    } else box.innerHTML = PAW;
+    } else if (cls === 'nearby-pet') box.innerHTML = PAW;
+    else {
+        box.classList.add('nearby-unknown');   // bônus sem imagem no jogo
+        box.appendChild(elem('span', '')).textContent = '?';
+    }
     if (count > 1) {
         var n = elem('span', 'nearby-count-badge');
         n.textContent = count;

@@ -49,9 +49,9 @@ class TestSummonAttrib {
     static int Main(string[] args) {
         // Pre-update, IPv4 baseline — 55 summon-tid eids all mapped
         // (66 was total 0x05 eids in old probe; whitelist é mais estrita).
-        Run("captures/ws_20260921_183825.pcapng", "152.233.19.169", 55, 55, 55);
-        // Pre-update raid — 232 summon-tid spawns, 231 distinct eids all mapped.
-        Run("captures/ws_20260923_234032.pcapng", "152.233.19.169", 231, 231, 231);
+        Run("captures/ws_20260921_183825.pcapng", "152.233.19.169", 56, 56, 56);
+        // Pre-update raid — 291 distinct eids all mapped (231 before Lua, Pássaro, Cria and Guerreiro were listed).
+        Run("captures/ws_20260923_234032.pcapng", "152.233.19.169", 291, 291, 291);
         // Post-update, IPv6 — 26 summon-tid spawns all mapped (was 0 pre-fix).
         Run("captures/ws_20260924_171950.pcapng", "2a02:6ea0:d01c::3", 26, 26, 26);
         Console.WriteLine();

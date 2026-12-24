@@ -1561,6 +1561,8 @@ namespace WSEngine
                     foreach (var e in p.Effects)
                     {
                         int img; string label;
+                        if (GameData.LearnBonus(e.EffectId, e.SkillId, e.RemainSec))
+                            AppendLog("[buff] bônus desconhecido: efeito " + e.EffectId + ", " + (int)e.RemainSec + " s, em " + p.Name);
                         if (!GameData.EffectInfo(e.EffectId, e.SkillId, out img, out label)) continue;   // efeito interno, sem imagem
                         if (!first) sb.Append(',');
                         first = false;

@@ -33,8 +33,12 @@ namespace WSEngine
     {
         public static readonly Dictionary<int, SummonInfo> ByTid = new Dictionary<int, SummonInfo>
         {
-            { 6547,  new SummonInfo(6547,  "Lobo Escuridão",         19, "Invocador de Feras") },
+            { 6547,  new SummonInfo(6547,  "Lobo da Escuridão",      16, "Encantador") },
+            { 6596,  new SummonInfo(6596,  "Pássaro da noite",       16, "Encantador") },
+            { 15593, new SummonInfo(15593, "Cria da Obscuridade",    16, "Encantador") },
+            { 14088, new SummonInfo(14088, "Lua",                    19, "Invocador de Feras") },
             { 10583, new SummonInfo(10583, "Esqueleto",              11, "Necromante") },
+            { 10584, new SummonInfo(10584, "Guerreiro esqueleto",    11, "Necromante") },
             { 21812, new SummonInfo(21812, "Esqueleto Arqueiro",     11, "Necromante") },
             { 21813, new SummonInfo(21813, "Esqueleto Amaldiçoado",  11, "Necromante") },
         };

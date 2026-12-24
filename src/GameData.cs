@@ -249,8 +249,28 @@ public static class GameData
         SplitIcon(_effectIcons, effectId, out icon, out name);
         SplitIcon(_skillIcons, skillId, out skillIcon, out skillName);
         if (icon == 0) { icon = skillIcon; name = skillName; }
-        if (name == "") name = skillName != "" ? skillName : "efeito " + effectId;
-        return icon != 0;
+        if (name == "") name = skillName;
+        bool bonus = name == "" && _longBonus.Contains(effectId);
+        if (name == "") name = (bonus ? "Bônus sem nome (" : "efeito ") + effectId + (bonus ? ")" : "");
+        return icon != 0 || bonus;
+    }
+
+    // Bônus de longa duração que as tabelas do jogo não ligam a habilidade nenhuma, às vezes nem a uma
+    // imagem. O jogo os marca como tipo 0, igual às habilidades; aqui têm grupo próprio (OtherBonus).
+    // Medidos nas capturas e na memória até 24/12/2026.
+    public const int OtherBonus = 100;
+    const double LongBonusSec = 300;
+    static readonly HashSet<int> _longBonus = new HashSet<int> { 50, 51, 52, 55, 56, 180, 257, 1440, 1770 };
+
+    // Um bônus novo entra sozinho no grupo quando aparece com 5 minutos ou mais. true = acabou de entrar.
+    public static bool LearnBonus(int effectId, int skillId, double remainSec)
+    {
+        if (remainSec < LongBonusSec || _longBonus.Contains(effectId) || EffectType(effectId) != 0) return false;
+        int icon; string name;
+        SplitIcon(_effectIcons, effectId, out icon, out name);
+        if (name != "") return false;
+        SplitIcon(_skillIcons, skillId, out icon, out name);
+        return name == "" && _longBonus.Add(effectId);
     }
 
     // Tipo do buff, o mesmo que o jogo usa em "Exibição de efeito":
@@ -258,6 +278,7 @@ public static class GameData
     public static int EffectType(int effectId)
     {
         string v; int t;
+        if (_longBonus.Contains(effectId)) return OtherBonus;
         if (!_effectIcons.TryGetValue(effectId, out v)) return 0;
         return int.TryParse(v.Substring(v.LastIndexOf('|') + 1), out t) ? t : 0;
     }
