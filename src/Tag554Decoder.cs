@@ -53,17 +53,13 @@ namespace WSEngine
             //   flag[3] = ?             (usually 0)
             //   flag[4] = same-group?   (1 for players in observer group, 0 for others)
             //   u32[0]  = damage_done   (Kreitols 13755, exact byte-perfect)
-            //   u32[1]  = healing_received_effective (post-overheal cap on receiver side)
-            //             [MEDIDO 2026-09-21] Was previously labeled "healing_done".
-            //             Correct interpretation: this is heal RECEIVED (not cast).
-            //             Evidence: sum(tag=99 amount) by TGT matches EXATO for players
-            //             with zero overheal; players with self-only heals show placar
-            //             < raw sum by exactly the overheal delta.
+            //   u32[1]  = healing_done, sem a cura que sobra (aba "Restaurador" do placar). Bate com
+            //             a soma do tag=99 por quem curou (+9). Ver Tag99HealDecoder.cs.
             //   u32[3]  = entity_id
             public byte ClassId    { get { return Flags[0]; } }
             public byte Level      { get { return Flags[2]; } }
             public uint DamageDone { get { return U32s[0]; } }
-            public uint HealingReceivedEffective { get { return U32s[1]; } }
+            public uint HealingDoneEffective { get { return U32s[1]; } }
             public uint EntityId   { get { return U32s[3]; } }
         }
 

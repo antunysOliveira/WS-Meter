@@ -6,18 +6,16 @@
 //   +0   u8  bool  (crit flag — [INFERIDO], 14/231 records set on
 //                    ws_20260920_212612 ≈ 6% consistent with crit rate)
 //   +1   u32 amount (RAW heal amount, pre-overheal)
-//   +5   u32 src (healer entity_id, player 0x00xxxxxx or pet 0x05xxxxxx)
-//   +9   u32 tgt (heal target entity_id)
+//   +5   u32 tgt (quem recebeu a cura)
+//   +9   u32 src (quem curou)
 // Wire body length: 13 bytes (server version >= 0x895ff8, current 13.4.3).
 //
-// [MEDIDO] Validation against tag=554 u32[1] (heal_received_effective) on
-// ws_20260920_212612: sum(amount) by TGT matches EXATO for 4/10 players
-// (those with zero overheal); remaining 6 exceed placar by the overheal delta:
-//   Centablg Δ=+2516 (raw 19046 vs eff 16530)
-//   Lingyoo  Δ=+3244 (raw 8969 vs eff 5725)
-//   Nfps     Δ=+4159 (raw 6270 vs eff 2111)
-//   Sacrum   Δ=+145, Lbicare Δ=+903, Kreitols Δ=+83
-// Delta always positive → confirms amount@1 is pre-overheal RAW.
+// Até 25/12/2026 os dois ids estavam trocados aqui, e a cura contava para quem recebia.
+// Provas [MEDIDO]:
+//   - sum(amount) por +9 bate com a aba "Restaurador" do placar (tag=554 u32[1]): exato em
+//     4 de 10 pessoas e acima nas outras 6 (o placar desconta a cura que sobra).
+//   - 7486 momentos com um só id em +9 e 3 ou mais em +5 (cura em grupo); o contrário, 16.
+//   - entre jogadores de classe conhecida, +9 é quase só Xamã e Necromante.
 //
 // Nested inside tag=492 LZ4 container using same TLV walk as damage decoder.
 
@@ -89,9 +87,9 @@ namespace WSEngine
         {
             bool crit = buf[off + 0] != 0;
             uint amount = BitConverter.ToUInt32(buf, off + 1);
-            uint src    = BitConverter.ToUInt32(buf, off + 5);
-            uint tgt    = BitConverter.ToUInt32(buf, off + 9);
-            if (src == 0 || amount == 0) return;
+            uint tgt    = BitConverter.ToUInt32(buf, off + 5);
+            uint src    = BitConverter.ToUInt32(buf, off + 9);   // 0 = cura sem autor
+            if (tgt == 0 || amount == 0) return;
             var h = OnHeal;
             if (h != null) h(new HealEvent
             {

@@ -968,7 +968,6 @@ namespace WSEngine
         Dictionary<uint, long> _accumHealSrc = new Dictionary<uint, long>();
         Dictionary<uint, long> _accumHealTgt = new Dictionary<uint, long>();
         Dictionary<uint, ManaTotal> _accumMana = new Dictionary<uint, ManaTotal>();
-        Dictionary<uint, long> _accumHealEff = new Dictionary<uint, long>();
         Dictionary<uint, long> _accumReceived = new Dictionary<uint, long>();
         Dictionary<uint, Dictionary<string, long>> _accumAttackerByRank = new Dictionary<uint, Dictionary<string, long>>();
         long _accumDmgUnresolved = 0;
@@ -1872,10 +1871,8 @@ namespace WSEngine
                 try { mana = ManaDecoder.Build(curFrames, resetAtTime); }
                 catch { mana = new Dictionary<uint, ManaTotal>(); }
 
-                // Tag=554 scoreboard: authoritative fight roster + heal-received effective.
-                // When present, UI filters to these IDs and shows effective heal recv.
+                // Tag=554 scoreboard: authoritative fight roster.
                 var rosterIds = new HashSet<uint>();
-                var healRecvEffective = new Dictionary<uint, long>();
                 try
                 {
                     var scoreboard = new List<Tag554Decoder.Entry>();
@@ -1884,16 +1881,15 @@ namespace WSEngine
                     {
                         if (e.EntityId == 0) continue;
                         rosterIds.Add(e.EntityId);
-                        healRecvEffective[e.EntityId] = e.HealingReceivedEffective;
                     }
                     if (scoreboard.Count > 0 && !_healValidationLogged)
                     {
                         _healValidationLogged = true;
-                        AppendLog("[HEAL VALIDATION] tag=554 present — raw heal (by tgt) vs placar effective:");
+                        AppendLog("[HEAL VALIDATION] tag=554 present — raw heal (by healer) vs placar effective:");
                         foreach (var e in scoreboard)
                         {
-                            long raw; healByTgt.TryGetValue(e.EntityId, out raw);
-                            long eff = e.HealingReceivedEffective;
+                            long raw; healBySrc.TryGetValue(e.EntityId, out raw);
+                            long eff = e.HealingDoneEffective;
                             long overheal = raw - eff;
                             string tag = overheal == 0 ? "EXATO" : (overheal > 0 ? "overheal≈" + overheal : "MISSING " + (-overheal));
                             AppendLog(string.Format("  {0,-14} eid=0x{1:x8} raw={2,6} eff={3,6}  {4}",
@@ -2078,11 +2074,6 @@ namespace WSEngine
                     long healRecvRawCur; healByTgt.TryGetValue(id, out healRecvRawCur);
                     long healRecvRawAcc; _accumHealTgt.TryGetValue(id, out healRecvRawAcc);
                     long healRecv = healRecvRawCur + healRecvRawAcc;
-                    bool healRecvEff = false;
-                    long eff;
-                    long effAcc; _accumHealEff.TryGetValue(id, out effAcc);
-                    if (healRecvEffective.TryGetValue(id, out eff)) { healRecv = eff + effAcc; healRecvEff = true; }
-                    else if (effAcc > 0) { healRecv = effAcc; healRecvEff = true; }
                     double totalFightSec = fightSec + accumFightSecLocal;
                     double dps = totalFightSec > 0 ? tot / totalFightSec : 0;
                     // Force PlayerResolver on the ID if class isn't cached yet —
@@ -2138,7 +2129,6 @@ namespace WSEngine
                       .Append(",\"manaSpent\":").Append(manaSpent)
                       .Append(",\"manaRegen\":").Append(manaRegen)
                       .Append(",\"healingRecv\":").Append(healRecv)
-                      .Append(",\"healingRecvEffective\":").Append(healRecvEff ? "true" : "false")
                       .Append(",\"dps\":").Append(dps.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture))
                       .Append(",\"hits\":").Append(hitsCountMerged)
                       .Append(",\"max\":").Append(max)
@@ -2192,7 +2182,7 @@ namespace WSEngine
                     first = false;
                     sb.Append("{\"id\":\"mobs\",\"name\":\"Mobs (" + mobDistinct + ")\",\"guild\":\"\"")
                       .Append(",\"damage\":").Append(mergedMobDmg)
-                      .Append(",\"received\":0,\"healingDone\":null,\"healingRecv\":null,\"healingRecvEffective\":false,\"dps\":0")
+                      .Append(",\"received\":0,\"healingDone\":null,\"healingRecv\":null,\"dps\":0")
                       .Append(",\"hits\":").Append(mergedMobHits)
                       .Append(",\"max\":").Append(mergedMobMax)
                       .Append(",\"classId\":0,\"classIconFile\":\"\",\"participant\":true,\"rosterActive\":").Append(hasRoster ? "true" : "false").Append(",\"unresolved\":true}");
@@ -2205,7 +2195,7 @@ namespace WSEngine
                     if (!first) sb.Append(',');
                     sb.Append("{\"id\":\"unresolved\",\"name\":\"? Unresolved\",\"guild\":\"\"")
                       .Append(",\"damage\":").Append(mergedUnrDmg)
-                      .Append(",\"received\":0,\"healingDone\":null,\"healingRecv\":null,\"healingRecvEffective\":false,\"dps\":0")
+                      .Append(",\"received\":0,\"healingDone\":null,\"healingRecv\":null,\"dps\":0")
                       .Append(",\"hits\":").Append(mergedUnrHits)
                       .Append(",\"max\":").Append(mergedUnrMax)
                       .Append(",\"classId\":0,\"classIconFile\":\"\",\"participant\":true,\"rosterActive\":").Append(hasRoster ? "true" : "false").Append(",\"unresolved\":true}");
@@ -2318,7 +2308,7 @@ namespace WSEngine
                 if (final)
                 {
                     AbsorbIntoAccum(perAttacker, healBySrc, healByTgt, mana, perTargetReceivedLocal,
-                                    perAttackerByRank, healRecvEffective,
+                                    perAttackerByRank,
                                     dmgUnresolved, hitsUnresolved, maxUnresolved, fightSec);
                     _pastSummons = BuildSummons(curFrames);
                     return;
@@ -2355,7 +2345,6 @@ namespace WSEngine
             Dictionary<uint, ManaTotal> mana,
             Dictionary<uint, long> received,
             Dictionary<uint, Dictionary<string, long>> perAttackerByRank,
-            Dictionary<uint, long> healRecvEff,
             long dmgUnresolved, int hitsUnresolved, uint maxUnresolved,
             double fightSec)
         {
@@ -2406,13 +2395,6 @@ namespace WSEngine
                     long rv; aRank.TryGetValue(rk.Key, out rv);
                     aRank[rk.Key] = rv + rk.Value;
                 }
-            }
-            // healRecvEffective: tag=554 reporta cumulativo da sessão — guarda o maior
-            // visto (não soma, pq o scoreboard do server já é acumulado).
-            foreach (var kv in healRecvEff)
-            {
-                long a; _accumHealEff.TryGetValue(kv.Key, out a);
-                if (kv.Value > a) _accumHealEff[kv.Key] = kv.Value;
             }
             _accumDmgUnresolved += dmgUnresolved;
             _accumHitsUnresolved += hitsUnresolved;
@@ -2742,7 +2724,7 @@ namespace WSEngine
                         ResolveClassHighPriority(BitConverter.ToUInt32(body, 8));
                     }
                     break;
-                case 99:   // heal: [crit u8][amount u32 @1][src u32 @5][tgt u32 @9]
+                case 99:   // heal: [crit u8][amount u32 @1][tgt u32 @5][src u32 @9]
                     if (body.Length >= 13)
                     {
                         ResolveClassHighPriority(BitConverter.ToUInt32(body, 5));
@@ -3773,7 +3755,6 @@ namespace WSEngine
             _accumHealSrc.Clear();
             _accumHealTgt.Clear();
             _accumMana.Clear();
-            _accumHealEff.Clear();
             _accumReceived.Clear();
             _accumAttackerByRank.Clear();
             _accumDmgUnresolved = 0;
